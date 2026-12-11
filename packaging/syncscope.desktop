@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SyncScope
+GenericName=Sincronização com o Google Drive
+Comment=Sincroniza pastas do computador com o Google Drive
+Exec=syncscope %U
+Icon=syncscope
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=google;drive;sync;sincronizar;nuvem;insync;
+StartupWMClass=syncscope
+X-AppImage-Version=1.1.0

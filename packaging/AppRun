@@ -1,0 +1,36 @@
+#!/bin/sh
+# AppRun do SyncScope
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$HERE}"
+
+# guarda o ambiente original para abrir programas do sistema sem as libs do AppImage
+for v in LD_LIBRARY_PATH PYTHONHOME PYTHONPATH QT_PLUGIN_PATH; do
+    eval "val=\${$v}"
+    [ -n "$val" ] && export "SYNCSCOPE_ORIG_$v=$val"
+done
+
+PY="$HERE/usr/python"
+export PYTHONHOME="$PY"
+export PYTHONPATH="$HERE/usr/share/syncscope"
+export PYTHONNOUSERSITE=1
+export PYTHONDONTWRITEBYTECODE=1
+# libs do Python + reserva de libs do X11 (as do sistema têm prioridade)
+export LD_LIBRARY_PATH="$PY/lib:${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$HERE/usr/lib/fallback"
+unset QT_PLUGIN_PATH
+
+# sem Wayland e sem libxcb-cursor utilizável: avisa em vez de falhar em silêncio
+if [ -z "$WAYLAND_DISPLAY" ] && [ -z "$QT_QPA_PLATFORM" ]; then
+    if ! "$PY/bin/python3" -I -c "import ctypes; ctypes.CDLL('libxcb-cursor.so.0')" 2>/dev/null; then
+        MSG="O SyncScope precisa da biblioteca libxcb-cursor.
+Debian/Ubuntu/Mint: sudo apt install libxcb-cursor0
+Fedora: sudo dnf install xcb-util-cursor
+Arch: sudo pacman -S xcb-util-cursor"
+        echo "$MSG" >&2
+        (env -u LD_LIBRARY_PATH zenity --error --text="$MSG" 2>/dev/null ||
+         env -u LD_LIBRARY_PATH kdialog --error "$MSG" 2>/dev/null ||
+         env -u LD_LIBRARY_PATH notify-send "SyncScope" "$MSG" 2>/dev/null) &
+        exit 1
+    fi
+fi
+
+exec "$PY/bin/python3" -s -m syncscope "$@"
