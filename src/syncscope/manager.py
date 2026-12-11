@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+import os
+
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .config import Config, SyncPair
@@ -118,6 +120,12 @@ class SyncManager(QObject):
             p = self.cfg.pair(pid)
             acc = self.cfg.account(p.account_id) if p else None
             if not p or not acc:
+                continue
+            if p.source == "disk" and not os.path.ismount(p.local_path):
+                # disco removível desconectado: não escreve no ponto de montagem vazio
+                p.last_result = "erro"
+                p.last_message = f"Disco não conectado ({p.local_path}). Conecte-o para sincronizar."
+                self.pair_state.emit(pid)
                 continue
             job = SyncJob(self.rc, acc, p, self.cfg.settings, force_resync=pid in self.force, parent=self)
             self.force.discard(pid)

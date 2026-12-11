@@ -10,10 +10,11 @@ from PySide6.QtCore import Qt, QProcess, Signal, QTimer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QComboBox, QFileDialog, QTreeWidget, QTreeWidgetItem, QRadioButton,
                                QButtonGroup, QCheckBox, QSpinBox, QPlainTextEdit, QFrame,
-                               QInputDialog, QMessageBox, QWidget, QGridLayout, QToolButton)
+                               QInputDialog, QMessageBox, QWidget, QGridLayout, QToolButton, QListWidget,
+                               QListWidgetItem, QStackedWidget, QProgressBar, QSizePolicy)
 
-from .config import Config, SyncPair, Account, MODES, MODE_HELP, RCLONE_CONF
-from .engine import RcloneInfo, RcloneCall, free_remote_name, remote_spec
+from .config import Config, SyncPair, Account, MODES, MODE_HELP, RCLONE_CONF, DISK_EXCLUDES
+from .engine import RcloneInfo, RcloneCall, free_remote_name, remote_spec, human_bytes
 from .theme import icon, pixmap, C
 from . import system
 
@@ -73,7 +74,7 @@ class ConnectDialog(BaseDialog):
         self.cancel_btn = QPushButton("Cancelar")
         self.go = QPushButton("Abrir login do Google")
         self.go.setObjectName("primary")
-        self.go.setIcon(icon("external", "white"))
+        self.go.setIcon(icon("external", C["text"]))
         h = QHBoxLayout()
         h.addStretch(1)
         h.addWidget(self.cancel_btn)
@@ -110,7 +111,7 @@ class ConnectDialog(BaseDialog):
             url = m.group(1)
             self.status.setText(
                 "Aguardando o login no navegador…<br>Se ele não abriu sozinho, "
-                f"<a style='color:{C['accent']}' href='{url}'>clique aqui para abrir a página de login</a>.")
+                f"<a style='color:{C['link']}' href='{url}'>clique aqui para abrir a página de login</a>.")
 
     def _fin(self, code, _s) -> None:
         from .engine import read_rclone_conf
@@ -265,13 +266,14 @@ class DriveBrowser(BaseDialog):
 # ------------------------------------------------------ adicionar/editar
 class PairDialog(BaseDialog):
     def __init__(self, cfg: Config, rc: RcloneInfo | None, pair: SyncPair | None = None, parent=None) -> None:
-        super().__init__("Editar pasta" if pair else "Adicionar pasta", parent)
+        super().__init__("Editar sincronização" if pair else "Adicionar pasta ou disco", parent)
         self.cfg, self.rc, self.edit = cfg, rc, pair
         self.setMinimumWidth(640)
         self.remote_id = pair.remote_id if pair else ""
         g = QGridLayout()
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(10)
+        self.setMinimumWidth(680)
 
         self.acc = QComboBox()
         for a in cfg.accounts:
@@ -279,24 +281,63 @@ class PairDialog(BaseDialog):
         g.addWidget(_label("Conta"), 0, 0)
         g.addWidget(self.acc, 0, 1, 1, 2)
 
+        # o que sincronizar: uma pasta ou um disco/partição inteira
+        seg = QHBoxLayout()
+        seg.setSpacing(0)
+        self.src_folder = QPushButton("  Uma pasta")
+        self.src_folder.setIcon(icon("folder", C["text"], 16))
+        self.src_disk = QPushButton("  Um disco inteiro")
+        self.src_disk.setIcon(icon("disk", C["text"], 16))
+        self.src_group = QButtonGroup(self)
+        for i, b in enumerate((self.src_folder, self.src_disk)):
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            b.setProperty("first", i == 0)
+            b.setProperty("last", i == 1)
+            self.src_group.addButton(b, i)
+            seg.addWidget(b)
+        seg.addStretch(1)
+        g.addWidget(_label("Sincronizar"), 1, 0)
+        g.addLayout(seg, 1, 1, 1, 2)
+
         self.local = QLineEdit()
         self.local.setPlaceholderText("/home/usuario/Documentos")
-        pick = QPushButton("Escolher…")
-        pick.setIcon(icon("folder"))
-        pick.clicked.connect(self._pick_local)
-        g.addWidget(_label("Pasta no computador"), 1, 0)
-        g.addWidget(self.local, 1, 1)
-        g.addWidget(pick, 1, 2)
+        self.pick_btn = QPushButton("  Escolher…")
+        self.pick_btn.setIcon(icon("folder", C["text"]))
+        self.pick_btn.clicked.connect(self._pick_local)
+        self.local_lbl = _label("Pasta no computador")
+        g.addWidget(self.local_lbl, 2, 0)
+        g.addWidget(self.local, 2, 1)
+        g.addWidget(self.pick_btn, 2, 2)
+
+        self.disks = QListWidget()
+        self.disks.setMinimumHeight(150)
+        self.disks.setSpacing(1)
+        self.disks.currentItemChanged.connect(self._disk_chosen)
+        self.disks_box = QWidget()
+        dl = QVBoxLayout(self.disks_box)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(4)
+        dl.addWidget(self.disks)
+        refresh = QPushButton("  Atualizar lista de discos")
+        refresh.setObjectName("flat")
+        refresh.setIcon(icon("sync", C["text"], 16))
+        refresh.clicked.connect(self._load_disks)
+        dl.addWidget(refresh, 0, Qt.AlignLeft)
+        self.disks_lbl = _label("Disco ou partição")
+        self.disks_lbl.setContentsMargins(0, 6, 0, 0)
+        g.addWidget(self.disks_lbl, 3, 0, Qt.AlignTop)
+        g.addWidget(self.disks_box, 3, 1, 1, 2)
 
         self.remote = QLineEdit()
         self.remote.setPlaceholderText("/Documentos  (vazio = raiz do Drive)")
-        browse = QPushButton("Procurar…")
-        browse.setIcon(icon("drive"))
+        browse = QPushButton("  Procurar…")
+        browse.setIcon(icon("drive", C["text"]))
         browse.clicked.connect(self._pick_remote)
         browse.setEnabled(rc is not None)
-        g.addWidget(_label("Pasta no Google Drive"), 2, 0)
-        g.addWidget(self.remote, 2, 1)
-        g.addWidget(browse, 2, 2)
+        g.addWidget(_label("Pasta no Google Drive"), 4, 0)
+        g.addWidget(self.remote, 4, 1)
+        g.addWidget(browse, 4, 2)
         g.setColumnStretch(1, 1)
         self.lay.addLayout(g)
 
@@ -341,7 +382,7 @@ class PairDialog(BaseDialog):
         self.adv_btn = QToolButton()
         self.adv_btn.setText("▸  Exclusões (arquivos e pastas que não serão sincronizados)")
         self.adv_btn.setCheckable(True)
-        self.adv_btn.setStyleSheet(f"color:{C['accent']}; padding:2px 0;")
+        self.adv_btn.setStyleSheet(f"color:{C['link']}; padding:2px 0;")
         self.lay.addWidget(self.adv_btn)
         self.excl = QPlainTextEdit()
         self.excl.setPlaceholderText("Um padrão por linha. Ex.: *.iso, Vídeos/, .cache/")
@@ -351,6 +392,8 @@ class PairDialog(BaseDialog):
         self.adv_btn.toggled.connect(lambda on: (self.excl.setVisible(on), self.adv_btn.setText(
             ("▾" if on else "▸") + "  Exclusões (arquivos e pastas que não serão sincronizados)"), self.adjustSize()))
 
+        self.disk_warn = _label("", "small", True)
+        self.lay.addWidget(self.disk_warn)
         self.err = _label("", None, True)
         self.err.setStyleSheet(f"color:{C['err']}")
         self.lay.addWidget(self.err)
@@ -378,9 +421,70 @@ class PairDialog(BaseDialog):
         for b in self.modes.buttons():
             if b.property("mode") == p.mode:
                 b.setChecked(True)
+        self._remote_touched = bool(pair)
+        self._load_disks()
+        is_disk = bool(pair and pair.source == "disk")
+        (self.src_disk if is_disk else self.src_folder).setChecked(True)
+        self.src_group.idToggled.connect(self._source_changed)
+        self._source_changed()
+        if is_disk:
+            for i in range(self.disks.count()):
+                if self.disks.item(i).data(Qt.UserRole) == pair.local_path:
+                    self.disks.setCurrentRow(i)
         self.local.textEdited.connect(self._suggest_remote)
         self._remote_touched = bool(pair)
         self.remote.textEdited.connect(lambda *_: setattr(self, "_remote_touched", True))
+
+    # ---------------------------------------------------- pasta ou disco
+    def _source(self) -> str:
+        return "disk" if self.src_disk.isChecked() else "folder"
+
+    def _source_changed(self, *_):
+        disk = self._source() == "disk"
+        for w in (self.disks_box, self.disks_lbl):
+            w.setVisible(disk)
+        for w in (self.local, self.pick_btn, self.local_lbl):
+            w.setVisible(not disk)
+        if disk:
+            self._disk_chosen(self.disks.currentItem())
+        else:
+            self.disk_warn.setText("")
+        self.adjustSize()
+
+    def _load_disks(self) -> None:
+        cur = self.disks.currentItem().data(Qt.UserRole) if self.disks.currentItem() else None
+        self.disks.clear()
+        for vol in system.list_volumes():
+            it = QListWidgetItem()
+            it.setData(Qt.UserRole, vol.path)
+            it.setData(Qt.UserRole + 1, vol)
+            w = _DiskRow(vol)
+            it.setSizeHint(w.sizeHint())
+            self.disks.addItem(it)
+            self.disks.setItemWidget(it, w)
+            if vol.path == cur:
+                self.disks.setCurrentItem(it)
+        if not self.disks.count():
+            it = QListWidgetItem("Nenhum disco com permissão de escrita foi encontrado.")
+            it.setFlags(Qt.NoItemFlags)
+            self.disks.addItem(it)
+
+    def _disk_chosen(self, item, *_):
+        if not item or not item.data(Qt.UserRole):
+            return
+        vol = item.data(Qt.UserRole + 1)
+        self.local.setText(vol.path)
+        if vol.system:
+            self.disk_warn.setText("⚠ Este é o disco do sistema. Sincronizar a raiz (/) inteira não é "
+                                   "recomendado: prefira escolher pastas.")
+            self.disk_warn.setStyleSheet(f"color:{C['warn']}")
+        else:
+            extra = " Se ele for desconectado, a sincronização espera até ele voltar." if vol.removable else ""
+            self.disk_warn.setText(f"Todo o conteúdo de {vol.path} será sincronizado.{extra}")
+            self.disk_warn.setStyleSheet(f"color:{C['muted']}")
+        if not self._remote_touched:
+            self.remote.setText("/" + (vol.name if not vol.system else "Sistema"))
+            self.remote_id = ""
 
     def _mode(self) -> str:
         b = self.modes.checkedButton()
@@ -417,7 +521,7 @@ class PairDialog(BaseDialog):
     def _ok(self) -> None:
         local = os.path.abspath(os.path.expanduser(self.local.text().strip())) if self.local.text().strip() else ""
         if not local:
-            self.err.setText("Escolha a pasta do computador.")
+            self.err.setText("Escolha o disco." if self._source() == "disk" else "Escolha a pasta do computador.")
             return
         if local in ("/", str(Path.home())) and self._mode() in ("bi", "mirror_down"):
             if QMessageBox.question(self, "Pasta muito grande",
@@ -429,6 +533,10 @@ class PairDialog(BaseDialog):
                 continue
             a, b = Path(local), Path(p.local_path)
             if a == b or a in b.parents or b in a.parents:
+                if self._source() == "disk" and a in b.parents:
+                    self.err.setText(f"Uma pasta deste disco já está sincronizada ({p.local_path}). "
+                                     "Remova-a antes de sincronizar o disco inteiro.")
+                    return
                 self.err.setText(f"Essa pasta se sobrepõe a outra já sincronizada: {p.local_path}")
                 return
         if not self.acc.currentData():
@@ -452,8 +560,52 @@ class PairDialog(BaseDialog):
         p.interval_min = self.interval.value()
         p.gdocs = self.gdocs.currentData()
         p.excludes = self.excl.toPlainText()
+        p.source = self._source()
+        if p.source == "disk":
+            have = set(p.excludes.split())
+            p.excludes = p.excludes.rstrip("\n") + "\n" + "".join(
+                x + "\n" for x in DISK_EXCLUDES.split() if x not in have)
         if changed_target:
             p.resync_needed = True
             p.last_sync = 0
         self.pair = p
         self.accept()
+
+
+class _DiskRow(QWidget):
+    """Linha da lista de discos: ícone, nome, ponto de montagem e uso (como no Dolphin/Plasma)."""
+
+    def __init__(self, vol: "system.Volume") -> None:
+        super().__init__()
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        h = QHBoxLayout(self)
+        h.setContentsMargins(8, 6, 10, 6)
+        h.setSpacing(12)
+        ic = QLabel()
+        ic.setPixmap(pixmap("usb" if vol.removable else "disk", C["accent"], 30, 1.4))
+        ic.setFixedSize(32, 32)
+        h.addWidget(ic)
+        v = QVBoxLayout()
+        v.setSpacing(2)
+        top = QHBoxLayout()
+        name = _label(vol.name, "h3")
+        top.addWidget(name)
+        tag = "Removível" if vol.removable else ("Sistema" if vol.system else "")
+        if tag:
+            t = _label(tag)
+            t.setStyleSheet(f"border:1px solid {C['frame']}; border-radius:4px; padding:0 6px; font-size:8pt;"
+                            f"color:{C['muted']};")
+            top.addWidget(t)
+        top.addStretch(1)
+        free = _label(f"{human_bytes(vol.free)} livres de {human_bytes(vol.total)}", "small")
+        top.addWidget(free)
+        v.addLayout(top)
+        bar = QProgressBar()
+        bar.setFixedHeight(5)
+        bar.setRange(0, 1000)
+        bar.setValue(int((vol.total - vol.free) * 1000 / vol.total) if vol.total else 0)
+        if vol.total and vol.free / vol.total < 0.1:
+            bar.setStyleSheet(f"QProgressBar::chunk {{ background: {C['err']}; border-radius: 2px; }}")
+        v.addWidget(bar)
+        v.addWidget(_label(f"{vol.path}   ·   {vol.fs}   ·   {vol.device}", "small"))
+        h.addLayout(v, 1)

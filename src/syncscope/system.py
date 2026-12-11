@@ -118,6 +118,10 @@ def exec_path() -> str:
     return os.environ.get("APPIMAGE") or shutil.which("syncscope") or "syncscope"
 
 
+def autostart_enabled() -> bool:
+    return AUTOSTART.exists()
+
+
 def set_autostart(enabled: bool) -> None:
     if not enabled:
         AUTOSTART.unlink(missing_ok=True)
@@ -127,6 +131,7 @@ def set_autostart(enabled: bool) -> None:
         "[Desktop Entry]\nType=Application\nName=SyncScope\n"
         f"Exec=\"{exec_path()}\" --minimized\nIcon=syncscope\n"
         "X-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=10\n"
+        "X-KDE-autostart-after=panel\n"
         "Comment=Sincronização de pastas com o Google Drive\n", "utf-8")
 
 
@@ -150,3 +155,71 @@ def clean_env() -> dict[str, str]:
         else:
             env.pop(k, None)
     return env
+
+
+# ------------------------------------------------------------- discos
+@dataclass
+class Volume:
+    name: str          # rótulo do disco (ou nome do ponto de montagem)
+    path: str          # ponto de montagem
+    fs: str            # tipo de sistema de arquivos
+    total: int
+    free: int
+    removable: bool = False
+    system: bool = False   # disco do sistema (/)
+    device: str = ""
+
+
+_SKIP_FS = {"tmpfs", "devtmpfs", "squashfs", "overlay", "proc", "sysfs", "efivarfs", "ramfs", "cgroup",
+            "cgroup2", "autofs", "devpts", "mqueue", "debugfs", "tracefs", "securityfs", "pstore",
+            "bpf", "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "nsfs", "fuse.portal",
+            "fuse.gvfsd-fuse", "fuse.appimage", "iso9660", "udf", "nfsd", "rpc_pipefs"}
+_SKIP_PREFIX = ("/snap", "/boot", "/var/lib/docker", "/var/lib/containers", "/run/user", "/proc", "/sys",
+                "/dev", "/tmp", "/var/snap", "/efi", "/recovery")
+
+
+def _is_removable(device: str, path: str) -> bool:
+    if path.startswith(("/media/", "/run/media/", "/mnt/usb")):
+        return True
+    name = os.path.basename(device)
+    while name and name[-1].isdigit():
+        name = name[:-1]
+    if name.startswith("nvme") and "p" in name:
+        name = name.rsplit("p", 1)[0]
+    try:
+        return Path(f"/sys/block/{name}/removable").read_text().strip() == "1"
+    except OSError:
+        return False
+
+
+def list_volumes() -> list[Volume]:
+    """Discos e partições montados que podem ser sincronizados (com escrita)."""
+    from PySide6.QtCore import QStorageInfo
+    out: list[Volume] = []
+    seen: set[str] = set()
+    for st in QStorageInfo.mountedVolumes():
+        if not (st.isValid() and st.isReady()) or st.isReadOnly():
+            continue
+        fs = bytes(st.fileSystemType()).decode(errors="replace")
+        path = st.rootPath()
+        dev = bytes(st.device()).decode(errors="replace")
+        if fs in _SKIP_FS or (path != "/" and path.startswith(_SKIP_PREFIX)):
+            continue
+        if not dev.startswith("/dev/") and fs not in ("fuseblk", "ntfs3", "exfat", "vfat", "zfs"):
+            continue
+        if dev in seen and path != "/":      # subvolumes btrfs do mesmo disco: fica o primeiro
+            continue
+        seen.add(dev)
+        label = st.name() or ("Sistema" if path == "/" else ("Pasta pessoal" if path == str(Path.home())
+                                                             else os.path.basename(path) or path))
+        out.append(Volume(label, path, fs, st.bytesTotal(), st.bytesAvailable(),
+                          _is_removable(dev, path), path == "/", dev))
+    out.sort(key=lambda v: (not v.system, v.removable, v.name.lower()))
+    return out
+
+
+def volume_for(path: str) -> Volume | None:
+    for v in list_volumes():
+        if v.path == path:
+            return v
+    return None

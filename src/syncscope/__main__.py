@@ -36,7 +36,7 @@ def main() -> int:
     server.listen(key)
 
     cfg = Config.load()
-    apply_theme(app, DATA_DIR)
+    apply_theme(app, DATA_DIR, cfg.settings.theme)
 
     from .ui import MainWindow
     from . import system
@@ -50,8 +50,24 @@ def main() -> int:
     if cfg.settings.autostart:
         system.set_autostart(True)      # atualiza o caminho caso o AppImage tenha sido movido
     minimized = "--minimized" in sys.argv or cfg.settings.start_minimized
-    if not (minimized and win.tray.isVisible()):
+    if not minimized:
         win.show()
+    elif not win.tray.isVisible():
+        # no login o painel do Plasma pode ainda não ter criado a bandeja: espera até 20 s
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QSystemTrayIcon
+        tries = {"n": 0}
+
+        def wait_tray():
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                win.tray.show()
+                return
+            tries["n"] += 1
+            if tries["n"] >= 20:
+                win.show()          # sem bandeja: mostra a janela para não "sumir"
+            else:
+                QTimer.singleShot(1000, wait_tray)
+        wait_tray()
     return app.exec()
 
 

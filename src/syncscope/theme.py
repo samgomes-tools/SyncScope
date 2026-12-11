@@ -1,152 +1,270 @@
-"""Tema escuro azul da linha Scope + ícones vetoriais desenhados à mão."""
+"""Tema no padrão KDE Plasma 6 (Breeze claro/escuro) + ícones vetoriais de traço fino.
+
+O esquema (claro/escuro) e a cor de destaque são lidos do Plasma (~/.config/kdeglobals)
+quando o tema está em "automático", para o app combinar com o resto da área de trabalho.
+"""
 from __future__ import annotations
 
+import configparser
+import os
+from pathlib import Path
+
 from PySide6.QtCore import QByteArray, Qt, QRectF
-from PySide6.QtGui import QIcon, QPixmap, QPainter
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor
 from PySide6.QtSvg import QSvgRenderer
 
-C = {
-    "bg": "#1b2838",
-    "bg2": "#16202d",
-    "side": "#171d25",
-    "card": "#202d3d",
-    "card_hi": "#2a3a4f",
-    "line": "#2e3f54",
-    "text": "#c7d5e0",
-    "bright": "#ffffff",
-    "muted": "#8f98a0",
-    "accent": "#66c0f4",
-    "accent2": "#1a9fff",
-    "ok": "#79c142",
-    "warn": "#e5b143",
-    "err": "#e2534b",
-    "menu": "#3d4450",
-    "menu_text": "#dcdedf",
+# ------------------------------------------------------------ paletas Breeze
+# Valores dos esquemas de cores "Breeze Dark" e "Breeze Light" do Plasma 6.
+BREEZE = {
+    "dark": {
+        "window": "#202326", "view": "#141618", "header": "#292c30", "button": "#292c30",
+        "text": "#fcfcfc", "muted": "#a1a9b1", "accent": "#3daee9",
+        "ok": "#27ae60", "warn": "#f67400", "err": "#da4453", "link": "#1d99f3",
+    },
+    "light": {
+        "window": "#eff0f1", "view": "#ffffff", "header": "#dee0e2", "button": "#fcfcfc",
+        "text": "#232629", "muted": "#707d8a", "accent": "#3daee9",
+        "ok": "#27ae60", "warn": "#f67400", "err": "#da4453", "link": "#2980b9",
+    },
 }
 
-QSS = f"""
+# Durações e curvas no padrão Kirigami (Units.shortDuration / longDuration)
+SHORT_MS = 150
+LONG_MS = 250
+
+# Preenchido por setup_palette(); os outros módulos importam este dicionário.
+C: dict[str, str] = {}
+SCHEME = "dark"
+
+
+def _hex(c: QColor) -> str:
+    return c.name(QColor.HexRgb)
+
+
+def mix(a: str, b: str, t: float) -> str:
+    """Mistura a→b (t=0 → a, t=1 → b)."""
+    ca, cb = QColor(a), QColor(b)
+    return _hex(QColor(int(ca.red() + (cb.red() - ca.red()) * t),
+                       int(ca.green() + (cb.green() - ca.green()) * t),
+                       int(ca.blue() + (cb.blue() - ca.blue()) * t)))
+
+
+def rgba(hexcol: str, alpha: float) -> str:
+    c = QColor(hexcol)
+    return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.2f})"
+
+
+def _kdeglobals() -> configparser.RawConfigParser | None:
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    f = base / "kdeglobals"
+    if not f.exists():
+        return None
+    cp = configparser.RawConfigParser(strict=False, interpolation=None)
+    cp.optionxform = str
+    try:
+        cp.read(f, encoding="utf-8")
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return None
+    return cp
+
+
+def _rgb(val: str | None) -> str | None:
+    if not val:
+        return None
+    try:
+        r, g, b = (int(x) for x in val.split(",")[:3])
+        return _hex(QColor(r, g, b))
+    except ValueError:
+        return None
+
+
+def detect_scheme() -> str:
+    """'dark' ou 'light', conforme o Plasma (ou o sistema)."""
+    try:
+        from PySide6.QtGui import QGuiApplication
+        hint = QGuiApplication.styleHints().colorScheme()
+        if hint == Qt.ColorScheme.Dark:
+            return "dark"
+        if hint == Qt.ColorScheme.Light:
+            return "light"
+    except Exception:
+        pass
+    cp = _kdeglobals()
+    if cp is not None:
+        bg = _rgb(cp.get("Colors:Window", "BackgroundNormal", fallback=None))
+        if bg:
+            return "dark" if QColor(bg).lightness() < 128 else "light"
+    return "dark"
+
+
+def detect_accent() -> str | None:
+    cp = _kdeglobals()
+    if cp is None:
+        return None
+    return (_rgb(cp.get("General", "AccentColor", fallback=None))
+            or _rgb(cp.get("Colors:Selection", "BackgroundNormal", fallback=None)))
+
+
+def setup_palette(choice: str = "auto") -> str:
+    """Monta o dicionário C. choice: auto | dark | light."""
+    global SCHEME
+    SCHEME = choice if choice in ("dark", "light") else detect_scheme()
+    b = dict(BREEZE[SCHEME])
+    acc = detect_accent()
+    if acc:
+        b["accent"] = acc
+    dark = SCHEME == "dark"
+    t, w, v = b["text"], b["window"], b["view"]
+    C.clear()
+    C.update(b)
+    C.update({
+        "scheme": SCHEME,
+        # superfícies
+        "side": w,
+        "content": v,
+        "card": mix(w, v, 0.0) if dark else "#ffffff",
+        "card_hover": mix(w, b["accent"], 0.06),
+        "line": mix(w, t, 0.13 if dark else 0.17),        # separadores
+        "frame": mix(b["button"], t, 0.22 if dark else 0.28),  # bordas de botões/campos
+        "input": v if not dark else mix(v, w, 0.35),
+        "hover": rgba(b["accent"], 0.12),
+        "sel": rgba(b["accent"], 0.28),
+        "sel_solid": mix(w, b["accent"], 0.28),
+        "bright": t,
+        "accent2": b["accent"],
+        "on_accent": "#ffffff",
+        "menu": b["button"] if dark else "#ffffff",
+        "menu_text": t,
+        "disabled": mix(t, w, 0.55),
+        "track": mix(v, t, 0.16 if dark else 0.14),
+        "purple": "#9b59b6",
+        "yellow": "#fdbc4b",
+    })
+    return SCHEME
+
+
+def build_qss() -> str:
+    c = C
+    acc = c["accent"]
+    return f"""
 * {{ font-family: "Noto Sans", "Segoe UI", "Cantarell", sans-serif; font-size: 10pt; }}
-QMainWindow, QWidget#root {{ background: {C['bg']}; color: {C['text']}; }}
-QWidget {{ color: {C['text']}; }}
-QDialog {{ background: {C['bg']}; }}
-QLabel#h1 {{ font-size: 17pt; font-weight: 600; color: {C['bright']}; }}
-QLabel#h2 {{ font-size: 12pt; font-weight: 600; color: {C['bright']}; }}
-QLabel#muted, QLabel[muted="true"] {{ color: {C['muted']}; }}
-QLabel#brand {{ font-size: 13pt; font-weight: 700; color: {C['bright']}; letter-spacing: 1px; }}
+QMainWindow, QWidget#root {{ background: {c['window']}; color: {c['text']}; }}
+QWidget {{ color: {c['text']}; }}
+QDialog {{ background: {c['window']}; }}
+QWidget#content {{ background: {c['content']}; }}
+QLabel#h1 {{ font-size: 15pt; font-weight: 400; color: {c['text']}; }}
+QLabel#h2 {{ font-size: 11pt; font-weight: 600; color: {c['text']}; }}
+QLabel#h3 {{ font-size: 10pt; font-weight: 600; color: {c['text']}; }}
+QLabel#muted, QLabel[muted="true"] {{ color: {c['muted']}; }}
+QLabel#small {{ color: {c['muted']}; font-size: 9pt; }}
+QLabel#brand {{ font-size: 11pt; font-weight: 600; color: {c['text']}; }}
 
-QFrame#sidebar {{ background: {C['side']}; border-right: 1px solid #0e141b; }}
-QPushButton#nav {{
-    text-align: left; padding: 9px 14px; border: none; border-radius: 3px;
-    color: {C['muted']}; background: transparent; font-size: 10.5pt;
-}}
-QPushButton#nav:hover {{ color: {C['bright']}; background: #1f2a37; }}
-QPushButton#nav:checked {{ color: {C['bright']}; background: {C['card_hi']};
-    border-left: 3px solid {C['accent']}; padding-left: 11px; }}
-
-QFrame#header {{ background: {C['bg2']}; border-bottom: 1px solid #0e141b; }}
-QFrame#card {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #223146, stop:1 {C['card']});
-    border: 1px solid {C['line']}; border-left: 3px solid #3a4b61; border-radius: 6px; }}
-QFrame#card:hover {{ border-color: #3d5573; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #273a52, stop:1 #24344a); }}
-QFrame#card[state="ok"] {{ border-left-color: {C['ok']}; }}
-QFrame#card[state="sync"] {{ border-left-color: {C['accent']}; }}
-QFrame#card[state="err"] {{ border-left-color: {C['err']}; }}
-QFrame#card[state="warn"] {{ border-left-color: {C['warn']}; }}
-QFrame#tile {{ background: {C['bg2']}; border: 1px solid {C['line']}; border-radius: 6px; }}
-QFrame#acctbox {{ background: #1c2632; border: 1px solid #263444; border-radius: 6px; }}
-QPushButton#link {{ background: transparent; border: none; color: {C['accent']}; padding: 0 4px;
-    font-weight: 600; text-decoration: underline; }}
-QPushButton#link:hover {{ color: white; }}
-QFrame#panel {{ background: {C['bg2']}; border: 1px solid {C['line']}; border-radius: 6px; }}
+QFrame#sidebar {{ background: {c['side']}; border: none; border-right: 1px solid {c['line']}; }}
+QFrame#header {{ background: {c['header']}; border: none; border-bottom: 1px solid {c['line']}; }}
+QFrame#footer {{ background: {c['window']}; border: none; border-top: 1px solid {c['line']}; }}
+QFrame#panel {{ background: {c['card']}; border: 1px solid {c['line']}; border-radius: 6px; }}
+QFrame#tile {{ background: {c['card']}; border: 1px solid {c['line']}; border-radius: 6px; }}
+QFrame#sep {{ background: {c['line']}; border: none; }}
 
 QPushButton {{
-    background: #2f3d4f; color: {C['text']}; border: 1px solid #3a4b61;
-    border-radius: 3px; padding: 6px 14px;
+    background: {c['button']}; color: {c['text']}; border: 1px solid {c['frame']};
+    border-radius: 5px; padding: 5px 12px; min-height: 20px;
 }}
-QPushButton:hover {{ background: #3b4d63; color: {C['bright']}; }}
-QPushButton:pressed {{ background: #26323f; }}
-QPushButton:disabled {{ color: #5c6773; background: #232e3a; border-color: #2b3746; }}
-QPushButton#primary {{
-    color: white; border: none; font-weight: 600;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #06bfff, stop:1 #2d73ff);
-}}
-QPushButton#primary:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3fd0ff, stop:1 #4f8bff);
-}}
-QPushButton#primary:disabled {{ background: #2b4a66; color: #9fb3c5; }}
-QPushButton#danger {{ background: #4a2a2c; border-color: #6a3337; color: #f0c2bf; }}
-QPushButton#danger:hover {{ background: #63302f; }}
-QToolButton {{ background: transparent; border: none; border-radius: 3px; padding: 4px; }}
-QToolButton:hover {{ background: #33445a; }}
+QPushButton:hover {{ border-color: {acc}; }}
+QPushButton:focus {{ border-color: {acc}; }}
+QPushButton:pressed, QPushButton:checked {{ background: {mix(c['button'], acc, 0.30)}; border-color: {acc}; }}
+QPushButton:disabled {{ color: {c['disabled']}; border-color: {mix(c['button'], c['text'], 0.10)}; }}
+QPushButton#primary {{ background: {mix(c['button'], acc, 0.22)}; border-color: {acc}; }}
+QPushButton#primary:hover {{ background: {mix(c['button'], acc, 0.32)}; }}
+QPushButton#primary:pressed {{ background: {mix(c['button'], acc, 0.45)}; }}
+QPushButton#primary:disabled {{ background: {c['button']}; border-color: {mix(c['button'], c['text'], 0.10)}; }}
+QPushButton#danger:hover {{ border-color: {c['err']}; background: {mix(c['button'], c['err'], 0.18)}; }}
+QPushButton#flat, QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 4px 8px; }}
+QPushButton#flat:hover, QToolButton:hover {{ background: {c['hover']}; border-color: {rgba(acc, 0.55)}; }}
+QPushButton#flat:pressed, QToolButton:pressed, QToolButton:checked {{ background: {c['sel']}; border-color: {acc}; }}
+QPushButton#flat:disabled {{ color: {c['disabled']}; }}
+QPushButton#link {{ background: transparent; border: none; color: {c['link']}; padding: 0 4px; min-height: 0; }}
+QPushButton#link:hover {{ text-decoration: underline; }}
+QPushButton#seg {{ border-radius: 0; padding: 5px 16px; }}
+QPushButton#seg[first="true"] {{ border-top-left-radius: 5px; border-bottom-left-radius: 5px; }}
+QPushButton#seg[last="true"] {{ border-top-right-radius: 5px; border-bottom-right-radius: 5px; border-left: none; }}
 
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QComboBox {{
-    background: #0f1923; border: 1px solid #304256; border-radius: 3px;
-    padding: 5px 7px; color: {C['bright']}; selection-background-color: {C['accent2']};
+    background: {c['input']}; border: 1px solid {c['frame']}; border-radius: 5px;
+    padding: 4px 7px; color: {c['text']}; selection-background-color: {acc}; selection-color: #ffffff;
+    min-height: 20px;
 }}
-QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {C['accent']}; }}
+QComboBox {{ background: {c['button']}; }}
+QLineEdit:hover, QSpinBox:hover, QComboBox:hover, QPlainTextEdit:hover {{ border-color: {rgba(acc, 0.6)}; }}
+QLineEdit:focus, QPlainTextEdit:focus, QSpinBox:focus, QComboBox:focus {{ border-color: {acc}; }}
+QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: {c['disabled']}; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
-QComboBox QAbstractItemView {{ background: {C['menu']}; color: {C['menu_text']};
-    selection-background-color: {C['menu_text']}; selection-color: #171d25; border: none; outline: 0; }}
-QSpinBox {{ padding-right: 22px; min-height: 18px; }}
-QSpinBox::up-button, QSpinBox::down-button {{ subcontrol-origin: border; width: 20px; background: #1d2a38;
-    border: none; border-left: 1px solid #304256; }}
-QSpinBox::up-button {{ subcontrol-position: top right; border-top-right-radius: 3px; }}
-QSpinBox::down-button {{ subcontrol-position: bottom right; border-bottom-right-radius: 3px; }}
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: #2a3a4f; }}
+QComboBox QAbstractItemView {{ background: {c['menu']}; color: {c['menu_text']}; border: 1px solid {c['frame']};
+    selection-background-color: {c['sel']}; selection-color: {c['text']}; outline: 0; padding: 3px; }}
+QSpinBox {{ padding-right: 22px; }}
+QSpinBox::up-button, QSpinBox::down-button {{ subcontrol-origin: border; width: 20px; background: transparent; border: none; }}
+QSpinBox::up-button {{ subcontrol-position: top right; }}
+QSpinBox::down-button {{ subcontrol-position: bottom right; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {c['hover']}; }}
 QSpinBox::up-arrow {{ image: url(:/chev_up); width: 9px; height: 9px; }}
 QSpinBox::down-arrow {{ image: url(:/chev_down); width: 9px; height: 9px; }}
 QComboBox::down-arrow {{ image: url(:/chev_down); width: 10px; height: 10px; }}
 
-QCheckBox {{ spacing: 8px; }}
-QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #3f546d; background: #0f1923; border-radius: 2px; }}
-QCheckBox::indicator:checked {{ background: {C['accent2']}; border-color: {C['accent2']};
-    image: url(:/check); }}
-QRadioButton::indicator {{ width: 14px; height: 14px; border-radius: 8px; border: 1px solid #3f546d; background: #0f1923; }}
-QRadioButton::indicator:checked {{ background: {C['accent2']}; border: 3px solid #0f1923; }}
+QCheckBox, QRadioButton {{ spacing: 8px; background: transparent; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {c['frame']}; background: {c['input']}; border-radius: 3px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {acc}; }}
+QCheckBox::indicator:checked {{ background: {mix(c['input'], acc, 0.18)}; border-color: {acc}; image: url(:/check); }}
+QCheckBox::indicator:disabled {{ background: {c['window']}; border-color: {c['line']}; }}
+QRadioButton::indicator {{ width: 16px; height: 16px; border-radius: 9px; border: 1px solid {c['frame']}; background: {c['input']}; }}
+QRadioButton::indicator:checked {{ border-color: {acc}; image: url(:/dot); }}
 
-QProgressBar {{ background: #0f1923; border: none; border-radius: 2px; height: 6px; text-align: center; color: transparent; }}
-QProgressBar::chunk {{ border-radius: 2px;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #06bfff, stop:1 #2d73ff); }}
+QProgressBar {{ background: {c['track']}; border: none; border-radius: 3px; text-align: center; color: transparent; }}
+QProgressBar::chunk {{ border-radius: 3px; background: {acc}; }}
 
 QTreeWidget, QTableWidget, QListWidget {{
-    background: {C['bg2']}; alternate-background-color: #1a2533; border: 1px solid {C['line']};
-    border-radius: 3px; gridline-color: transparent; outline: 0;
+    background: {c['view']}; alternate-background-color: {mix(c['view'], c['text'], 0.035)};
+    border: 1px solid {c['line']}; border-radius: 5px; gridline-color: transparent; outline: 0;
 }}
 QTreeWidget::item, QTableWidget::item, QListWidget::item {{ padding: 5px 4px; border: none; }}
+QTreeWidget::item:hover, QTableWidget::item:hover, QListWidget::item:hover {{ background: {c['hover']}; }}
 QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
-    background: {C['card_hi']}; color: {C['bright']}; }}
-QTreeWidget::item:hover, QTableWidget::item:hover {{ background: #223044; }}
-QHeaderView::section {{ background: {C['side']}; color: {C['muted']}; border: none;
-    border-bottom: 1px solid {C['line']}; padding: 6px; font-weight: 600; }}
+    background: {c['sel']}; color: {c['text']}; }}
+QHeaderView {{ background: {c['view']}; border: none; }}
+QHeaderView::section {{ background: {c['view']}; color: {c['muted']}; border: none;
+    border-bottom: 1px solid {c['line']}; border-right: 1px solid {c['line']}; padding: 5px 8px; }}
+QHeaderView::section:last {{ border-right: none; }}
+QTableCornerButton::section {{ background: {c['view']}; border: none; }}
 
 QScrollArea {{ border: none; background: transparent; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: #3a4a5e; border-radius: 4px; min-height: 28px; }}
-QScrollBar::handle:vertical:hover {{ background: #4c6079; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
-QScrollBar::handle:horizontal {{ background: #3a4a5e; border-radius: 4px; min-width: 28px; }}
+QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px 1px; }}
+QScrollBar::handle:vertical {{ background: {rgba(c['text'], 0.28)}; border-radius: 3px; min-height: 30px; margin: 0 1px; }}
+QScrollBar::handle:vertical:hover {{ background: {acc}; margin: 0; border-radius: 3px; }}
+QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 1px 2px; }}
+QScrollBar::handle:horizontal {{ background: {rgba(c['text'], 0.28)}; border-radius: 3px; min-width: 30px; margin: 1px 0; }}
+QScrollBar::handle:horizontal:hover {{ background: {acc}; margin: 0; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 
-QMenu {{ background: {C['menu']}; color: {C['menu_text']}; border: none; padding: 4px 0; }}
-QMenu::item {{ padding: 6px 26px 6px 14px; }}
-QMenu::item:selected {{ background: {C['menu_text']}; color: #171d25; }}
-QMenu::item:disabled {{ color: #7d8590; }}
-QMenu::separator {{ height: 1px; background: #4e5663; margin: 4px 8px; }}
-QMenu::icon {{ padding-left: 8px; }}
+QMenu {{ background: {c['menu']}; color: {c['menu_text']}; border: 1px solid {c['frame']}; padding: 4px; border-radius: 5px; }}
+QMenu::item {{ padding: 5px 24px 5px 10px; border: 1px solid transparent; border-radius: 3px; }}
+QMenu::item:selected {{ background: {c['sel']}; border-color: {rgba(acc, 0.7)}; }}
+QMenu::item:disabled {{ color: {c['disabled']}; }}
+QMenu::separator {{ height: 1px; background: {c['line']}; margin: 4px 6px; }}
+QMenu::icon {{ padding-left: 6px; }}
 
-QToolTip {{ background: {C['menu']}; color: {C['menu_text']}; border: none; padding: 5px 8px; }}
+QToolTip {{ background: {c['menu']}; color: {c['menu_text']}; border: 1px solid {c['frame']}; padding: 4px 7px; }}
 QTabWidget::pane {{ border: none; }}
-QTabBar::tab {{ background: transparent; color: {C['muted']}; padding: 8px 14px; border: none;
-    border-bottom: 2px solid transparent; }}
-QTabBar::tab:selected {{ color: {C['bright']}; border-bottom-color: {C['accent']}; }}
-QTabBar::tab:hover {{ color: {C['bright']}; }}
-QMessageBox {{ background: {C['bg']}; }}
-QMessageBox QLabel {{ color: {C['text']}; }}
+QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 7px 14px; border: none; border-bottom: 2px solid transparent; }}
+QTabBar::tab:selected {{ color: {c['text']}; border-bottom-color: {acc}; }}
+QTabBar::tab:hover {{ color: {c['text']}; background: {c['hover']}; }}
+QMessageBox {{ background: {c['window']}; }}
+QMessageBox QLabel {{ color: {c['text']}; }}
 """
 
-# Ícones de traço simples (24x24). "{c}" é substituído pela cor.
+
+# Ícones de traço fino no estilo Breeze (24x24). Preenchimento só onde indicado.
 _SVG = {
-    "folder": '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.2h8.5A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/>',
+    "folder": '<path d="M3.5 6.5a1 1 0 0 1 1-1H9l2 2h8.5a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 10h17"/>',
     "cloud": '<path d="M7 18.5h10.2a4 4 0 0 0 .6-7.95A5.6 5.6 0 0 0 7 9.6a4.45 4.45 0 0 0 0 8.9z"/>',
     "sync": '<path d="M19.5 9A7.6 7.6 0 0 0 5.6 7.4M4.5 15a7.6 7.6 0 0 0 13.9 1.6"/><path d="M5.2 3.6v4.1h4.1M18.8 20.4v-4.1h-4.1"/>',
     "up": '<path d="M12 19V5M6 11l6-6 6 6"/>',
@@ -164,34 +282,43 @@ _SVG = {
     "external": '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     "check": '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     "alert": '<path d="M12 3.5L2.8 19.5h18.4z"/><path d="M12 10v4.5M12 17v.2"/>',
-    "more": '<circle cx="5.5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18.5" cy="12" r="1.2"/>',
+    "more": '<circle cx="12" cy="5.5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/>',
+    "menu": '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
     "edit": '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
     "clock": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
     "link": '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+    "copy": '<rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/>',
     "x": '<path d="M6 6l12 12M18 6L6 18"/>',
     "chev_up": '<path d="M6 15l6-6 6 6"/>',
     "chev_down": '<path d="M6 9l6 6 6-6"/>',
+    "chev_right": '<path d="M9 6l6 6-6 6"/>',
     "pc": '<rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M8.5 20h7M12 16.5V20"/>',
     "drive": '<path d="M8.6 3.5h6.8l6 10.4-3.4 5.9H6l-3.4-5.9z"/><path d="M8.6 3.5l6 10.4H2.6M15.4 3.5L9 14.5M21.4 13.9L18 19.8"/>',
+    "disk": '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 13.5h18"/><circle cx="17" cy="15.8" r=".6"/><path d="M6.5 15.8h5"/>',
+    "usb": '<rect x="7" y="9" width="10" height="12" rx="1.5"/><path d="M9 9V3.5h6V9M10.8 5.5v1.2M13.2 5.5v1.2"/>',
+    "tray": '<path d="M3.5 13.5l2.5-8h12l2.5 8v5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5h5l1 2h5l1-2h5"/>',
+    "minimize": '<path d="M5 17.5h14"/><path d="M12 4.5v9M8 9.5l4 4 4-4"/>',
+    "power": '<path d="M12 3.5v8"/><path d="M7 6.3a7.5 7.5 0 1 0 10 0"/>',
+    "palette": '<path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.9 1.4-1.9-.5-1.2.3-2.4 1.6-2.4h1.8a3.7 3.7 0 0 0 3.7-3.7C20.5 7.6 16.7 3.5 12 3.5z"/><circle cx="7.8" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.8" r="1"/>',
+    "bell": '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+    "shield": '<path d="M12 3.5l7.5 3v5.2c0 4.3-3.1 7.7-7.5 8.8-4.4-1.1-7.5-4.5-7.5-8.8V6.5z"/>',
+    "speed": '<path d="M4.2 17a8.5 8.5 0 1 1 15.6 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.2"/>',
 }
-
-
-def rgba(hexcol: str, alpha: float) -> str:
-    h = hexcol.lstrip("#")
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    return f"rgba({r},{g},{b},{alpha:.2f})"
+_FILLED = {"play"}
 
 
 def icon(name: str, color: str | None = None, size: int = 20) -> QIcon:
     return QIcon(pixmap(name, color, size))
 
 
-def pixmap(name: str, color: str | None = None, size: int = 20, stroke: float = 1.8) -> QPixmap:
-    col = color or C["text"]
+def pixmap(name: str, color: str | None = None, size: int = 20, stroke: float = 1.6) -> QPixmap:
+    col = color or C.get("text", "#fcfcfc")
     body = _SVG.get(name, _SVG["info"])
-    fill = col if name in ("play", "more") else "none"
+    fill = col if name in _FILLED else "none"
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{fill}" '
            f'stroke="{col}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
+    if name == "more":
+        svg = svg.replace('fill="none"', f'fill="{col}"')
     ratio = 2
     pm = QPixmap(size * ratio, size * ratio)
     pm.fill(Qt.transparent)
@@ -204,47 +331,110 @@ def pixmap(name: str, color: str | None = None, size: int = 20, stroke: float = 
     return pm
 
 
+# Ícone do app no estilo plano do Breeze: fundo azul, nuvem branca, setas de sincronização.
 APP_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
 <defs>
- <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-  <stop offset="0" stop-color="#1f3a55"/><stop offset="1" stop-color="#0f1923"/></linearGradient>
- <linearGradient id="ac" x1="0" y1="0" x2="1" y2="0">
-  <stop offset="0" stop-color="#06bfff"/><stop offset="1" stop-color="#2d73ff"/></linearGradient>
+ <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#4fc1f5"/><stop offset="1" stop-color="#1d99f3"/></linearGradient>
 </defs>
-<rect x="12" y="12" width="232" height="232" rx="48" fill="url(#bg)"/>
-<path d="M76 172h108a34 34 0 0 0 5-67.6A47.5 47.5 0 0 0 98 92a37.8 37.8 0 0 0-22 80z"
-      fill="none" stroke="#c7d5e0" stroke-width="12" stroke-linejoin="round"/>
-<g fill="none" stroke="url(#ac)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
- <path d="M160 128a32 32 0 0 0-57.5-14"/><path d="M98 99v16h16"/>
- <path d="M96 140a32 32 0 0 0 57.5 14"/><path d="M158 169v-16h-16"/>
+<rect x="20" y="28" width="216" height="208" rx="28" fill="#1a6fae"/>
+<rect x="20" y="20" width="216" height="208" rx="28" fill="url(#bg)"/>
+<path d="M78 176h104a36 36 0 0 0 5-71.6A50 50 0 0 0 92 92a42 42 0 0 0-14 84z" fill="#fcfcfc"/>
+<g fill="none" stroke="#1d99f3" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M158 132a30 30 0 0 0-54-13"/><path d="M100 104v16h16"/>
+ <path d="M98 144a30 30 0 0 0 54 13"/><path d="M156 172v-16h-16"/>
 </g>
 </svg>"""
 
 
+def _render_svg(svg: str, size: int) -> QPixmap:
+    r = QSvgRenderer(QByteArray(svg.encode()))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    r.render(p)
+    p.end()
+    return pm
+
+
 def app_icon() -> QIcon:
     ic = QIcon()
-    r = QSvgRenderer(QByteArray(APP_ICON_SVG.encode()))
     for s in (16, 22, 24, 32, 48, 64, 128, 256):
-        pm = QPixmap(s, s)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        r.render(p)
-        p.end()
-        ic.addPixmap(pm)
+        ic.addPixmap(_render_svg(APP_ICON_SVG, s))
     return ic
 
 
-def apply_theme(app, data_dir) -> None:
-    """Aplica o QSS gerando as imagens auxiliares (check e setas) na pasta de dados."""
-    from pathlib import Path
-    qss = QSS
-    for name, col, size, stroke in (("check", "#ffffff", 14, 2.6), ("chev_up", "#c7d5e0", 12, 2.6),
-                                    ("chev_down", "#c7d5e0", 12, 2.6)):
-        f = Path(data_dir) / f"{name}.png"
+def tray_pixmap(state: str, size: int = 64) -> QPixmap:
+    """Ícone simbólico monocromático para a bandeja do Plasma, com emblema de estado."""
+    col = C.get("text", "#fcfcfc")
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    base = pixmap("cloud", col, size // 2, 1.9)
+    p.drawPixmap(0, 0, size, size, base)
+    emblem = {"sync": ("sync", C["accent"]), "alert": ("alert", C["err"]),
+              "pause": ("pause", C["muted"]), "check": None}.get(state)
+    if emblem:
+        name, ecol = emblem
+        d = int(size * 0.52)
+        x = y = size - d
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(ecol))
+        p.drawEllipse(x, y, d, d)
+        inner = int(d * 0.66)
+        p.drawPixmap(x + (d - inner) // 2, y + (d - inner) // 2, inner, inner,
+                     pixmap(name, "#ffffff", inner // 2, 2.6))
+    p.end()
+    return pm
+
+
+def apply_theme(app, data_dir, choice: str = "auto") -> str:
+    """Define a paleta, gera as imagens auxiliares do QSS e aplica o estilo."""
+    from PySide6.QtWidgets import QStyleFactory
+    from PySide6.QtGui import QPalette
+    scheme = setup_palette(choice)
+    fusion = QStyleFactory.create("Fusion")
+    if fusion:
+        app.setStyle(fusion)
+    pal = app.palette()
+    for role, key in ((QPalette.Window, "window"), (QPalette.Base, "view"), (QPalette.Button, "button"),
+                      (QPalette.WindowText, "text"), (QPalette.Text, "text"), (QPalette.ButtonText, "text"),
+                      (QPalette.Highlight, "accent"), (QPalette.ToolTipBase, "menu"),
+                      (QPalette.ToolTipText, "text"), (QPalette.PlaceholderText, "muted"),
+                      (QPalette.Link, "link")):
+        pal.setColor(role, QColor(C[key]))
+    pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(pal)
+    qss = build_qss()
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    for name, col, size, stroke in (("check", C["accent"], 14, 2.6), ("chev_up", C["text"], 12, 2.2),
+                                    ("chev_down", C["text"], 12, 2.2)):
+        f = Path(data_dir) / f"{name}-{scheme}.png"
         try:
             pixmap(name, col, size, stroke).save(str(f))
         except Exception:
             pass
         qss = qss.replace(f":/{name}", str(f))
+    # ponto do botão de opção
+    dot = Path(data_dir) / f"dot-{scheme}.png"
+    try:
+        pm = QPixmap(32, 32)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(C["accent"]))
+        p.drawEllipse(9, 9, 14, 14)
+        p.end()
+        pm.save(str(dot))
+    except Exception:
+        pass
+    qss = qss.replace(":/dot", str(dot))
     app.setStyleSheet(qss)
+    return scheme
+
+
+# paleta padrão para quem importar antes de apply_theme()
+setup_palette("dark") if not C else None

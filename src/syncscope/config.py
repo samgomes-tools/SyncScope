@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SyncScope"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_ID = "syncscope"
 
 
@@ -63,6 +63,7 @@ class SyncPair:
     remote_path: str          # caminho dentro do Drive ("" = raiz)
     remote_id: str = ""       # ID da pasta no Drive (para abrir no navegador)
     mode: str = "bi"
+    source: str = "folder"    # folder | disk (disco/partição inteira)
     enabled: bool = True
     watch: bool = True        # sincronizar ao detectar alterações locais
     interval_min: int = 5     # verificar o Drive a cada N minutos (0 = manual)
@@ -89,6 +90,8 @@ class Settings:
     start_minimized: bool = False
     autostart: bool = False
     close_to_tray: bool = True
+    minimize_to_tray: bool = True
+    theme: str = "auto"       # auto (segue o Plasma) | light | dark
     notify: bool = True
     max_parallel: int = 2
     transfers: int = 4
@@ -141,3 +144,7 @@ class Config:
 
     def pair(self, pair_id: str) -> SyncPair | None:
         return next((p for p in self.pairs if p.id == pair_id), None)
+
+
+# exclusões extras sugeridas ao sincronizar um disco inteiro
+DISK_EXCLUDES = "lost+found/\n.Trash-*/\n$RECYCLE.BIN/\nSystem Volume Information/\n.snapshots/\n"

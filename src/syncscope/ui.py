@@ -7,8 +7,8 @@ import platform
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QSize, QProcess, QProcessEnvironment
-from PySide6.QtGui import QAction, QGuiApplication, QPainter, QPixmap, QColor
+from PySide6.QtCore import Qt, QTimer, QSize, QProcess, QProcessEnvironment, QEvent
+from PySide6.QtGui import QAction, QGuiApplication, QPainter, QPixmap, QColor, QIcon
 from PySide6.QtWidgets import (QMainWindow, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel,
                                QPushButton, QStackedWidget, QScrollArea, QProgressBar, QToolButton,
                                QMenu, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
@@ -21,8 +21,9 @@ from .engine import (detect_rclone, RcloneCall, human_bytes, read_rclone_conf, r
                      fetch_google_identity, JobStats)
 from .manager import SyncManager
 from .dialogs import ConnectDialog, PairDialog
-from .theme import C, icon, pixmap, app_icon, rgba
-from .widgets import Toggle, SpinIcon, Avatar, StatTile, SettingRow, hline
+from .theme import C, icon, pixmap, app_icon, rgba, mix, tray_pixmap
+from .widgets import (Toggle, SpinIcon, Avatar, StatTile, SettingRow, hline, Card, NavList, AnimatedStack,
+                      InlineMessage, SmoothProgress, FormLayout)
 from . import system
 
 MODE_ICON = {"bi": "bi", "up": "up", "down": "down", "mirror_up": "up", "mirror_down": "down"}
@@ -67,8 +68,15 @@ def icon_label(name: str, color: str, size: int = 18) -> QLabel:
 
 
 # ================================================================ cards
-MODE_COLOR = {"bi": "#66c0f4", "up": "#79c142", "down": "#b28cff",
-              "mirror_up": "#e5b143", "mirror_down": "#e5b143"}
+class _ModeColor(dict):
+    """Cores dos modos, lidas da paleta ativa (claro/escuro)."""
+    _KEYS = {"bi": "accent", "up": "ok", "down": "purple", "mirror_up": "warn", "mirror_down": "warn"}
+
+    def __getitem__(self, k):
+        return C[self._KEYS[k]]
+
+
+MODE_COLOR = _ModeColor()
 
 
 def menu_icon(name: str) -> "QIcon":
@@ -76,8 +84,7 @@ def menu_icon(name: str) -> "QIcon":
     from PySide6.QtGui import QIcon
     ic = QIcon()
     ic.addPixmap(pixmap(name, C["menu_text"], 16), QIcon.Normal)
-    ic.addPixmap(pixmap(name, "#171d25", 16), QIcon.Active)
-    ic.addPixmap(pixmap(name, "#171d25", 16), QIcon.Selected)
+    ic.addPixmap(pixmap(name, C["menu_text"], 16), QIcon.Active)
     return ic
 
 
@@ -85,19 +92,18 @@ def plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
-class PairCard(QFrame):
+class PairCard(Card):
     def __init__(self, win: "MainWindow", pair: SyncPair) -> None:
         super().__init__()
         self.win, self.pid = win, pair.id
-        self.setObjectName("card")
-        self.setProperty("state", "idle")
+        self._state = "idle"
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.ArrowCursor)
         root = QHBoxLayout(self)
-        root.setContentsMargins(16, 14, 12, 14)
-        root.setSpacing(16)
+        root.setContentsMargins(16, 14, 10, 14)
+        root.setSpacing(14)
         self.ico = QLabel()
-        self.ico.setFixedSize(48, 48)
+        self.ico.setFixedSize(44, 44)
         self.ico.setAlignment(Qt.AlignCenter)
         root.addWidget(self.ico, 0, Qt.AlignTop)
 
@@ -111,7 +117,7 @@ class PairCard(QFrame):
         top.addWidget(self.chip, 0, Qt.AlignVCenter)
         top.addStretch(1)
         self.when = lbl("", "muted")
-        self.when.setStyleSheet(f"color:{C['muted']}; font-size:9pt;")
+        self.when.setObjectName("small")
         top.addWidget(self.when)
         mid.addLayout(top)
 
@@ -127,6 +133,7 @@ class PairCard(QFrame):
             h.addWidget(t, 1)
             return h, t
         r1, self.local_lbl = path_row("folder")
+        self.local_ico = r1.itemAt(0).widget()
         r2, self.remote_lbl = path_row("drive")
         mid.addLayout(r1)
         mid.addLayout(r2)
@@ -145,27 +152,26 @@ class PairCard(QFrame):
         st.addWidget(self.status, 1)
         st.addWidget(self.fix_btn)
         mid.addLayout(st)
-        self.bar = QProgressBar()
+        self.bar = SmoothProgress()
         self.bar.setFixedHeight(6)
         self.bar.setVisible(False)
         mid.addWidget(self.bar)
-        self.current = lbl("", "muted")
-        self.current.setStyleSheet(f"color:{C['muted']}; font-size:9pt;")
+        self.current = lbl("", "small")
         self.current.setVisible(False)
         mid.addWidget(self.current)
         root.addLayout(mid, 1)
 
         btns = QVBoxLayout()
-        btns.setSpacing(4)
+        btns.setSpacing(2)
         self.sync_btn = QToolButton()
         self.sync_btn.setIconSize(QSize(18, 18))
-        self.sync_btn.setFixedSize(34, 34)
+        self.sync_btn.setFixedSize(32, 32)
         self.sync_btn.setCursor(Qt.PointingHandCursor)
         self.sync_btn.clicked.connect(self._sync_click)
         self.more = QToolButton()
         self.more.setIcon(icon("more"))
         self.more.setIconSize(QSize(18, 18))
-        self.more.setFixedSize(34, 34)
+        self.more.setFixedSize(32, 32)
         self.more.setCursor(Qt.PointingHandCursor)
         self.more.setToolTip("Mais opções")
         self.more.clicked.connect(self._menu)
@@ -185,10 +191,7 @@ class PairCard(QFrame):
         system.open_path(self.pair.local_path)
 
     def _set_state(self, state: str) -> None:
-        if self.property("state") != state:
-            self.setProperty("state", state)
-            self.style().unpolish(self)
-            self.style().polish(self)
+        self._state = state
 
     def refresh(self) -> None:
         p = self.pair
@@ -199,13 +202,14 @@ class PairCard(QFrame):
         self.title.setText(p.name)
         mc = MODE_COLOR[p.mode]
         self.chip.setText(MODES[p.mode])
-        self.chip.setStyleSheet(f"background:{rgba(mc, 0.12)}; color:{mc}; border:1px solid {rgba(mc, 0.33)}; border-radius:9px;"
-                                "padding:1px 9px; font-size:8.5pt; font-weight:600;")
+        self.chip.setStyleSheet(f"background:{rgba(mc, 0.16)}; color:{C['text']}; border:1px solid {rgba(mc, 0.55)};"
+                                "border-radius:4px; padding:0px 7px; font-size:8.5pt;")
         home = str(Path.home())
         lp = p.local_path.replace(home, "~", 1) if p.local_path.startswith(home) else p.local_path
         self.local_lbl.setText(lp)
         remote = "/" + p.remote_path if p.remote_path else "/ (raiz)"
         self.remote_lbl.setText(f"{acc.label if acc else '?'}  ·  Google Drive{remote}")
+        self.local_ico.setPixmap(pixmap("disk" if p.source == "disk" else "folder", C["muted"], 14))
         running, queued = m.is_running(p.id), m.is_queued(p.id)
         if running:
             state, ic, col = "sync", "sync", C["accent"]
@@ -221,8 +225,11 @@ class PairCard(QFrame):
             state, ic, col = "idle", "clock", C["muted"]
         self._set_state(state)
         tile = col if state != "idle" else C["accent"]
-        self.ico.setStyleSheet(f"background:{rgba(tile, 0.10)}; border:1px solid {rgba(tile, 0.25)}; border-radius:10px;")
-        self.ico.setPixmap(pixmap("folder", tile, 24))
+        self.ico.setStyleSheet(f"background:{rgba(tile, 0.14)}; border-radius:6px;")
+        kind = "folder"
+        if p.source == "disk":
+            kind = "usb" if p.local_path.startswith(("/media/", "/run/media/")) else "disk"
+        self.ico.setPixmap(pixmap(kind, tile, 24))
         self.st_ico.set_icon(ic, col, spinning=running)
         busy = running or queued
         self.sync_btn.setIcon(icon("pause" if busy else "sync", C["text"]))
@@ -265,11 +272,12 @@ class PairCard(QFrame):
     def update_progress(self, s: JobStats | None) -> None:
         if not s or (s.total_transfers == 0 and s.total_bytes == 0):
             self.bar.setRange(0, 0)
-            self._status("Comparando arquivos…", C["accent"])
+            self._status("Comparando arquivos…", C["text"])
             self.current.setText("")
             return
-        self.bar.setRange(0, 100)
-        self.bar.setValue(s.percent)
+        if self.bar.maximum() != 100:
+            self.bar.setRange(0, 100)
+        self.bar.set_smooth(s.percent)
         parts = [f"{s.percent}%", f"{s.transfers} de {plural(s.total_transfers, 'arquivo', 'arquivos')}"]
         if s.total_bytes:
             parts.append(f"{human_bytes(s.bytes)} de {human_bytes(s.total_bytes)}")
@@ -278,7 +286,7 @@ class PairCard(QFrame):
         if s.eta:
             e = int(s.eta)
             parts.append(f"faltam {e // 60} min" if e >= 60 else f"faltam {e} s")
-        self._status("Sincronizando  ·  " + "  ·  ".join(parts), C["accent"])
+        self._status("Sincronizando  ·  " + "  ·  ".join(parts), C["text"])
         if s.current:
             name, pct = s.current[0]
             more = f"   +{len(s.current) - 1} em andamento" if len(s.current) > 1 else ""
@@ -320,6 +328,10 @@ class PairCard(QFrame):
 
 # ============================================================ janela
 class MainWindow(QMainWindow):
+    NAV = (("pastas", "Pastas", "folder"), ("atividade", "Atividade", "activity"),
+           ("contas", "Contas", "user"), ("diag", "Diagnóstico", "diag"),
+           ("config", "Configurações", "gear"), ("sobre", "Sobre", "info"))
+
     def __init__(self, cfg: Config) -> None:
         super().__init__()
         self.cfg = cfg
@@ -341,13 +353,8 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
         h.addWidget(self._sidebar())
-        right = QVBoxLayout()
-        right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(0)
-        right.addWidget(self._header())
-        self.stack = QStackedWidget()
-        right.addWidget(self.stack, 1)
-        h.addLayout(right, 1)
+        self.stack = AnimatedStack()
+        h.addWidget(self.stack, 1)
 
         self.pages = {}
         for key, builder in (("pastas", self._page_pairs), ("atividade", self._page_activity),
@@ -387,35 +394,58 @@ class MainWindow(QMainWindow):
     def _sidebar(self) -> QFrame:
         side = QFrame()
         side.setObjectName("sidebar")
-        side.setFixedWidth(218)
+        side.setFixedWidth(230)
         v = QVBoxLayout(side)
-        v.setContentsMargins(12, 16, 12, 14)
-        v.setSpacing(3)
-        brand = QHBoxLayout()
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        # faixa do topo, da mesma altura do cabeçalho das páginas (como no Plasma 6)
+        top = QFrame()
+        top.setObjectName("header")
+        top.setFixedHeight(48)
+        brand = QHBoxLayout(top)
+        brand.setContentsMargins(14, 0, 8, 0)
+        brand.setSpacing(9)
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(30, 30))
+        logo.setPixmap(app_icon().pixmap(22, 22))
         brand.addWidget(logo)
-        brand.addWidget(lbl("SYNCSCOPE", "brand"))
+        brand.addWidget(lbl("SyncScope", "brand"))
         brand.addStretch(1)
-        v.addLayout(brand)
-        v.addSpacing(18)
-        self.nav = {}
-        for key, text, ic in (("pastas", "Pastas", "folder"), ("atividade", "Atividade", "activity"),
-                              ("contas", "Contas", "user"), ("diag", "Diagnóstico", "diag"),
-                              ("config", "Configurações", "gear"), ("sobre", "Sobre", "info")):
-            b = QPushButton("  " + text)
-            b.setObjectName("nav")
-            b.setCheckable(True)
-            b.setIcon(icon(ic, C["muted"]))
-            b.setIconSize(QSize(18, 18))
-            b.clicked.connect(lambda _=False, k=key: self.nav_to(k))
-            v.addWidget(b)
-            self.nav[key] = b
-        v.addStretch(1)
-        box = QFrame()
-        box.setObjectName("acctbox")
+        self.hide_btn = QToolButton()
+        self.hide_btn.setIcon(icon("minimize", C["text"], 18))
+        self.hide_btn.setIconSize(QSize(18, 18))
+        self.hide_btn.setToolTip("Minimizar para a bandeja do sistema")
+        self.hide_btn.clicked.connect(self.hide_to_tray)
+        brand.addWidget(self.hide_btn)
+        v.addWidget(top)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(8, 8, 8, 8)
+        body.setSpacing(0)
+        self.nav = NavList()
+        for key, text, ic in self.NAV:
+            self.nav.add(key, text, ic)
+        self.nav.changed.connect(self.nav_to)
+        body.addWidget(self.nav)
+        body.addStretch(1)
+        v.addLayout(body, 1)
+
+        # rodapé: estado geral + conta
+        foot = QFrame()
+        foot.setObjectName("footer")
+        fl = QVBoxLayout(foot)
+        fl.setContentsMargins(12, 10, 12, 12)
+        fl.setSpacing(8)
+        st = QHBoxLayout()
+        st.setSpacing(8)
+        self.side_status_ico = SpinIcon(16)
+        self.side_status = lbl("", "small")
+        st.addWidget(self.side_status_ico)
+        st.addWidget(self.side_status, 1)
+        fl.addLayout(st)
+        fl.addWidget(hline())
+        box = QWidget()
         bl = QVBoxLayout(box)
-        bl.setContentsMargins(10, 10, 10, 10)
+        bl.setContentsMargins(0, 2, 0, 0)
         bl.setSpacing(6)
         row = QHBoxLayout()
         row.setSpacing(9)
@@ -424,87 +454,97 @@ class MainWindow(QMainWindow):
         col = QVBoxLayout()
         col.setSpacing(0)
         self.side_name = lbl("")
-        self.side_name.setStyleSheet("color:white; font-weight:600;")
-        self.side_acc = lbl("", "muted")
-        self.side_acc.setStyleSheet(f"color:{C['muted']}; font-size:8.5pt;")
+        self.side_name.setStyleSheet("font-weight:600;")
+        self.side_acc = lbl("", "small")
         col.addWidget(self.side_name)
         col.addWidget(self.side_acc)
         row.addLayout(col, 1)
         bl.addLayout(row)
-        self.side_quota = QProgressBar()
-        self.side_quota.setFixedHeight(6)
-        self.side_quota_txt = lbl("", "muted")
-        self.side_quota_txt.setStyleSheet(f"color:{C['muted']}; font-size:8.5pt;")
+        self.side_quota = SmoothProgress()
+        self.side_quota.setFixedHeight(5)
+        self.side_quota_txt = lbl("", "small")
         bl.addWidget(self.side_quota)
         bl.addWidget(self.side_quota_txt)
-        box.mousePressEvent = lambda e: self.nav_to("contas")
+        box.mousePressEvent = lambda e: (self.nav.select("contas"), self.nav_to("contas"))
         box.setCursor(Qt.PointingHandCursor)
-        v.addWidget(box)
-        ver = lbl(f"v{APP_VERSION}", "muted")
-        ver.setStyleSheet("color:#4f5d6c; font-size:8pt;")
-        ver.setAlignment(Qt.AlignCenter)
-        v.addSpacing(4)
-        v.addWidget(ver)
+        box.setToolTip("Ver contas")
+        fl.addWidget(box)
+        v.addWidget(foot)
         return side
 
-    def _header(self) -> QFrame:
-        hd = QFrame()
-        hd.setObjectName("header")
-        hd.setFixedHeight(62)
-        h = QHBoxLayout(hd)
-        h.setContentsMargins(22, 0, 18, 0)
-        self.hd_ico = SpinIcon(24)
-        self.hd_text = lbl("", "h2")
-        self.hd_sub = lbl("", "muted")
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        col.addWidget(self.hd_text)
-        col.addWidget(self.hd_sub)
-        h.addWidget(self.hd_ico)
-        h.addSpacing(6)
-        h.addLayout(col, 1)
-        self.pause_btn = QPushButton()
-        self.pause_btn.clicked.connect(lambda: self.mgr.pause_all(not self.cfg.settings.paused))
-        self.sync_all_btn = QPushButton("  Sincronizar tudo")
-        self.sync_all_btn.setObjectName("primary")
-        self.sync_all_btn.setIcon(icon("sync", "white"))
-        self.sync_all_btn.clicked.connect(lambda: self.mgr.sync_all(manual=True))
-        h.addWidget(self.pause_btn)
-        h.addWidget(self.sync_all_btn)
-        return hd
-
     def nav_to(self, key: str) -> None:
-        for k, b in self.nav.items():
-            b.setChecked(k == key)
-            b.setIcon(icon({"pastas": "folder", "atividade": "activity", "contas": "user", "diag": "diag",
-                            "config": "gear", "sobre": "info"}[k], C["accent"] if k == key else C["muted"]))
-        self.stack.setCurrentWidget(self.pages[key])
+        keys = [k for k, _, _ in self.NAV]
+        cur = self.stack.currentWidget()
+        old = next((k for k, w in self.pages.items() if w is cur), key)
+        if self.nav.current() != key:
+            self.nav.select(key)
+        direction = 1 if keys.index(key) >= keys.index(old) else -1
         if key == "diag":
             self.refresh_diag()
+        self.stack.slide_to(self.pages[key], direction)
 
     def _page(self, title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout, QHBoxLayout]:
+        """Página no estilo Kirigami: barra de título própria (título + ações) e conteúdo."""
         w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(26, 22, 26, 20)
-        v.setSpacing(14)
-        top = QHBoxLayout()
-        col = QVBoxLayout()
-        col.setSpacing(2)
-        col.addWidget(lbl(title, "h1"))
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        hd = QFrame()
+        hd.setObjectName("header")
+        hd.setFixedHeight(48)
+        top = QHBoxLayout(hd)
+        top.setContentsMargins(18, 0, 10, 0)
+        top.setSpacing(6)
+        t = lbl(title, "h1")
+        top.addWidget(t)
+        top.addStretch(1)
+        outer.addWidget(hd)
+        body = QWidget()
+        body.setObjectName("content")
+        v = QVBoxLayout(body)
+        v.setContentsMargins(20, 16, 20, 16)
+        v.setSpacing(12)
         if subtitle:
-            col.addWidget(lbl(subtitle, "muted"))
-        top.addLayout(col, 1)
-        v.addLayout(top)
+            v.addWidget(lbl(subtitle, "muted"))
+        outer.addWidget(body, 1)
         return w, v, top
+
+    @staticmethod
+    def _tool(text: str, ic: str, cb, primary: bool = False) -> QPushButton:
+        b = QPushButton(("  " + text) if text else "")
+        b.setObjectName("primary" if primary else "flat")
+        b.setIcon(icon(ic, C["text"], 18))
+        b.setIconSize(QSize(18, 18))
+        b.clicked.connect(cb)
+        return b
 
     # ---------------------------------------------------------- pastas
     def _page_pairs(self) -> QWidget:
-        w, v, top = self._page("Pastas sincronizadas", "Cada pasta do computador fica ligada a uma pasta do Google Drive.")
-        add = QPushButton("  Adicionar pasta")
-        add.setObjectName("primary")
-        add.setIcon(icon("plus", "white"))
-        add.clicked.connect(self.add_pair)
-        top.addWidget(add, 0, Qt.AlignBottom)
+        w, v, top = self._page("Pastas sincronizadas")
+        self.pause_btn = self._tool("Pausar", "pause", lambda: self.mgr.pause_all(not self.cfg.settings.paused))
+        self.sync_all_btn = self._tool("Sincronizar tudo", "sync", lambda: self.mgr.sync_all(manual=True))
+        add = self._tool("Adicionar…", "plus", self.add_pair, primary=True)
+        top.addWidget(self.pause_btn)
+        top.addWidget(self.sync_all_btn)
+        top.addSpacing(4)
+        top.addWidget(add)
+
+        # resumo do estado geral
+        hero = Card(hoverable=False)
+        hl = QHBoxLayout(hero)
+        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setSpacing(12)
+        self.hd_ico = SpinIcon(28)
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        self.hd_text = lbl("", "h2")
+        self.hd_sub = lbl("", "muted")
+        col.addWidget(self.hd_text)
+        col.addWidget(self.hd_sub)
+        hl.addWidget(self.hd_ico)
+        hl.addLayout(col, 1)
+        v.addWidget(hero)
+
         self.tiles_w = QWidget()
         tiles = QHBoxLayout(self.tiles_w)
         tiles.setContentsMargins(0, 0, 0, 0)
@@ -512,19 +552,12 @@ class MainWindow(QMainWindow):
         self.t_pairs = StatTile("folder", C["accent"], "pastas")
         self.t_ok = StatTile("check", C["ok"], "em dia")
         self.t_err = StatTile("alert", C["muted"], "com erro")
-        self.t_space = StatTile("cloud", "#b28cff", "no Google Drive")
+        self.t_space = StatTile("cloud", C["purple"], "no Google Drive")
         for t in (self.t_pairs, self.t_ok, self.t_err, self.t_space):
             tiles.addWidget(t)
         v.addWidget(self.tiles_w)
-        self.banner = QFrame()
-        self.banner.setObjectName("panel")
-        bl = QHBoxLayout(self.banner)
-        bl.setContentsMargins(14, 10, 14, 10)
-        bl.addWidget(icon_label("alert", C["warn"]))
-        self.banner_txt = lbl("", None, True)
-        bl.addWidget(self.banner_txt, 1)
-        self.banner_btn = QPushButton()
-        bl.addWidget(self.banner_btn)
+        self.banner = InlineMessage()
+        self.banner_btn = self.banner.btn
         v.addWidget(self.banner)
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -532,18 +565,20 @@ class MainWindow(QMainWindow):
         inner.setObjectName("scrollinner")
         inner.setStyleSheet("#scrollinner{background:transparent}")
         self.cards_lay = QVBoxLayout(inner)
-        self.cards_lay.setContentsMargins(0, 0, 6, 0)
-        self.cards_lay.setSpacing(10)
+        self.cards_lay.setContentsMargins(0, 2, 6, 2)
+        self.cards_lay.setSpacing(8)
         self.cards_lay.addStretch(1)
         sc.setWidget(inner)
         v.addWidget(sc, 1)
         self.empty = QFrame()
         el = QVBoxLayout(self.empty)
+        el.setContentsMargins(0, 40, 0, 0)
         el.setAlignment(Qt.AlignCenter)
+        el.setSpacing(6)
         big = QLabel()
-        big.setPixmap(pixmap("cloud", C["line"], 84, 1.2))
+        big.setPixmap(pixmap("cloud", mix(C["content"], C["text"], 0.35), 96, 1.1))
         big.setAlignment(Qt.AlignCenter)
-        self.empty_title = lbl("", "h2")
+        self.empty_title = lbl("", "h1")
         self.empty_title.setAlignment(Qt.AlignCenter)
         self.empty_sub = lbl("", "muted", True)
         self.empty_sub.setAlignment(Qt.AlignCenter)
@@ -552,7 +587,7 @@ class MainWindow(QMainWindow):
         el.addWidget(big)
         el.addWidget(self.empty_title)
         el.addWidget(self.empty_sub)
-        el.addSpacing(8)
+        el.addSpacing(10)
         el.addWidget(self.empty_btn, 0, Qt.AlignCenter)
         self.cards_lay.insertWidget(0, self.empty)
         return w
@@ -574,13 +609,14 @@ class MainWindow(QMainWindow):
             self.empty_title.setText("Conecte sua conta do Google")
             self.empty_sub.setText("Depois escolha quais pastas do computador ficam sincronizadas com o Drive.")
             self.empty_btn.setText("  Conectar conta do Google")
-            self.empty_btn.setIcon(icon("user", "white"))
+            self.empty_btn.setIcon(icon("user", C["text"]))
             self.empty_btn.clicked.connect(self.connect_account)
         else:
             self.empty_title.setText("Nenhuma pasta sincronizada ainda")
-            self.empty_sub.setText("Escolha uma pasta do computador e uma pasta do Drive para manter as duas iguais.")
-            self.empty_btn.setText("  Adicionar pasta")
-            self.empty_btn.setIcon(icon("plus", "white"))
+            self.empty_sub.setText("Escolha uma pasta ou um disco inteiro do computador e uma pasta do Drive\n"
+                                   "para manter os dois sempre iguais.")
+            self.empty_btn.setText("  Adicionar pasta ou disco")
+            self.empty_btn.setIcon(icon("plus", C["text"]))
             self.empty_btn.clicked.connect(self.add_pair)
         self._update_banner()
         self.mgr.refresh_watches()
@@ -590,17 +626,17 @@ class MainWindow(QMainWindow):
     def _update_banner(self) -> None:
         _disconnect(self.banner_btn.clicked)
         if not self.rc:
-            self.banner_txt.setText("O motor de sincronização (rclone) não foi encontrado.")
-            self.banner_btn.setText("Abrir Diagnóstico")
+            self.banner.set_message("error", "O motor de sincronização (rclone) não foi encontrado.",
+                                    "Abrir Diagnóstico")
             self.banner_btn.clicked.connect(lambda: self.nav_to("diag"))
-            self.banner.show()
+            self.banner.animate_show()
         elif not self.mgr.watcher.available:
-            self.banner_txt.setText("Não foi possível monitorar alterações locais; as pastas serão verificadas pelo intervalo.")
-            self.banner_btn.setText("Diagnóstico")
+            self.banner.set_message("warning", "Não foi possível monitorar alterações locais; as pastas serão "
+                                    "verificadas pelo intervalo.", "Diagnóstico")
             self.banner_btn.clicked.connect(lambda: self.nav_to("diag"))
-            self.banner.show()
+            self.banner.animate_show()
         else:
-            self.banner.hide()
+            self.banner.animate_hide()
 
     def _update_tiles(self) -> None:
         if not hasattr(self, "t_pairs"):
@@ -727,7 +763,7 @@ class MainWindow(QMainWindow):
             s = f"{human_bytes(sp)}/s" if sp > 1 else "Comparando arquivos…"
         elif errs:
             ic, col, t = "alert", C["err"], plural(len(errs), "pasta com erro", "pastas com erro")
-            s = "Clique em Corrigir no card da pasta ou abra o menu ⋯ para mais opções."
+            s = "Clique em Corrigir no cartão da pasta ou abra o menu ⋮ para mais opções."
         elif not self.cfg.pairs:
             ic, col, t, s = "cloud", C["muted"], "Nenhuma pasta configurada", "Adicione uma pasta para começar."
         else:
@@ -741,6 +777,9 @@ class MainWindow(QMainWindow):
         self._update_tray(ic, t)
         self._update_tiles()
         self.hd_ico.set_icon(ic, col, spinning=(ic == "sync"))
+        self.side_status_ico.set_icon(ic, col, spinning=(ic == "sync"))
+        self.side_status.setText(t)
+        self.nav.set_badge("pastas", str(len(errs)) if errs else "", C["err"])
 
     # -------------------------------------------------------- atividade
     def _page_activity(self) -> QWidget:
@@ -754,9 +793,12 @@ class MainWindow(QMainWindow):
         self.act_pair.currentIndexChanged.connect(self._apply_filter)
         clear = QPushButton("Limpar")
         clear.clicked.connect(self._clear_activity)
-        top.addWidget(self.act_pair, 0, Qt.AlignBottom)
-        top.addWidget(self.act_filter, 0, Qt.AlignBottom)
-        top.addWidget(clear, 0, Qt.AlignBottom)
+        clear.setObjectName("flat")
+        clear.setIcon(icon("trash", C["text"], 18))
+        clear.setText("  Limpar")
+        top.addWidget(self.act_pair)
+        top.addWidget(self.act_filter)
+        top.addWidget(clear)
         self.act = QTableWidget(0, 4)
         self.act.setHorizontalHeaderLabels(["Quando", "Pasta", "Ação", "Arquivo / mensagem"])
         self.act.verticalHeader().hide()
@@ -820,7 +862,7 @@ class MainWindow(QMainWindow):
         pi.setData(Qt.UserRole, pid)
         a = QTableWidgetItem(icon(ic, col, 16), label)
         a.setData(Qt.UserRole, direction if kind in ("novo", "atualizado") else kind)
-        a.setForeground(QColor(col))
+        a.setForeground(QColor(col if kind in ("erro", "aviso", "conflito") else C["text"]))
         f = QTableWidgetItem(name)
         f.setToolTip(name)
         for c, it in enumerate((t, pi, a, f)):
@@ -890,11 +932,7 @@ class MainWindow(QMainWindow):
     # ----------------------------------------------------------- contas
     def _page_accounts(self) -> QWidget:
         w, v, top = self._page("Contas", "Contas do Google conectadas ao SyncScope.")
-        add = QPushButton("  Conectar conta do Google")
-        add.setObjectName("primary")
-        add.setIcon(icon("plus", "white"))
-        add.clicked.connect(self.connect_account)
-        top.addWidget(add, 0, Qt.AlignBottom)
+        top.addWidget(self._tool("Conectar conta do Google…", "plus", self.connect_account, primary=True))
         self.acc_lay = QVBoxLayout()
         self.acc_lay.setSpacing(10)
         v.addLayout(self.acc_lay)
@@ -911,8 +949,7 @@ class MainWindow(QMainWindow):
             if it.widget():
                 it.widget().deleteLater()
         for a in self.cfg.accounts:
-            card = QFrame()
-            card.setObjectName("card")
+            card = Card()
             h = QHBoxLayout(card)
             h.setContentsMargins(14, 12, 14, 12)
             h.setSpacing(14)
@@ -925,7 +962,7 @@ class MainWindow(QMainWindow):
             col.addWidget(lbl(a.label, "h2"))
             col.addWidget(lbl(a.email or "Google Drive", "muted"))
             q = self.quota.get(a.id)
-            bar = QProgressBar()
+            bar = SmoothProgress()
             bar.setFixedHeight(5)
             qt = lbl("Consultando espaço…", "muted")
             if q and q.get("total"):
@@ -941,7 +978,8 @@ class MainWindow(QMainWindow):
             n = sum(1 for p in self.cfg.pairs if p.account_id == a.id)
             col.addWidget(lbl(plural(n, "pasta sincronizada", "pastas sincronizadas"), "muted"))
             h.addLayout(col, 1)
-            rm = QPushButton("Desconectar")
+            rm = QPushButton("  Desconectar")
+            rm.setIcon(icon("x", C["text"], 16))
             rm.setObjectName("danger")
             rm.clicked.connect(lambda _=False, acc=a: self.remove_account(acc))
             h.addWidget(rm, 0, Qt.AlignTop)
@@ -1029,10 +1067,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------ diagnóstico
     def _page_diag(self) -> QWidget:
         w, v, top = self._page("Diagnóstico", "Verifica o sistema, as dependências e os erros recentes.")
-        rep = QPushButton("  Copiar relatório")
-        rep.setIcon(icon("link"))
-        rep.clicked.connect(self._copy_report)
-        top.addWidget(rep, 0, Qt.AlignBottom)
+        top.addWidget(self._tool("Copiar relatório", "copy", self._copy_report))
+        top.addWidget(self._tool("Atualizar", "sync", self.refresh_diag))
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         inner = QWidget()
@@ -1118,7 +1154,7 @@ class MainWindow(QMainWindow):
         btns = QHBoxLayout()
         inst = QPushButton("  Instalar o que falta")
         inst.setObjectName("primary")
-        inst.setIcon(icon("down", "white"))
+        inst.setIcon(icon("down", C["text"]))
         cmd = system.install_command(self.distro, missing) if missing else None
         inst.setEnabled(bool(cmd))
         inst.setToolTip(" ".join(cmd[2:]) if cmd else "Nada a instalar")
@@ -1199,7 +1235,7 @@ class MainWindow(QMainWindow):
 
     # --------------------------------------------------- configurações
     def _page_settings(self) -> QWidget:
-        w, v, _ = self._page("Configurações", "As alterações são salvas automaticamente.")
+        w, v, _ = self._page("Configurações")
         s = self.cfg.settings
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -1207,58 +1243,58 @@ class MainWindow(QMainWindow):
         inner.setObjectName("scrollinner")
         inner.setStyleSheet("#scrollinner{background:transparent}")
         lay = QVBoxLayout(inner)
-        lay.setContentsMargins(0, 0, 6, 0)
-        lay.setSpacing(14)
+        lay.setContentsMargins(0, 6, 6, 10)
+        lay.setSpacing(0)
         sc.setWidget(inner)
         v.addWidget(sc, 1)
+        form = FormLayout()
+        lay.addWidget(form)
+        lay.addStretch(1)
 
-        def box(title, ic):
-            f = QFrame()
-            f.setObjectName("panel")
-            l = QVBoxLayout(f)
-            l.setContentsMargins(18, 14, 18, 8)
-            l.setSpacing(0)
-            hh = QHBoxLayout()
-            hh.setSpacing(8)
-            hh.addWidget(icon_label(ic, C["accent"], 18))
-            hh.addWidget(lbl(title, "h2"))
-            hh.addStretch(1)
-            l.addLayout(hh)
-            l.addSpacing(6)
-            lay.addWidget(f)
-            return l
-
-        def add(l, title, desc, ctl, first=False):
-            if not first:
-                l.addWidget(hline())
-            l.addWidget(SettingRow(title, desc, ctl))
+        def chk(text, val):
+            c = QCheckBox(text)
+            c.setChecked(val)
+            c.toggled.connect(self._save_settings)
+            return c
 
         def spin(lo, hi, val, suffix=""):
             sp = QSpinBox()
             sp.setRange(lo, hi)
             sp.setValue(val)
             sp.setSuffix(suffix)
-            sp.setFixedWidth(110)
-            sp.setAlignment(Qt.AlignCenter)
+            sp.setFixedWidth(120)
             sp.valueChanged.connect(self._save_settings)
             return sp
 
-        def tog(val):
-            t = Toggle(val)
-            t.toggled.connect(self._save_settings)
-            return t
+        form.section("Inicialização")
+        self.cb_auto = chk("Iniciar o SyncScope junto com o sistema", s.autostart or system.autostart_enabled())
+        form.row("Ao entrar na sessão", self.cb_auto,
+                 "Abre sozinho quando você faz login no Plasma e já começa a sincronizar.")
+        self.cb_min = chk("Iniciar minimizado na bandeja do sistema", s.start_minimized)
+        form.row("", self.cb_min, "A janela não aparece; o SyncScope fica só como ícone na bandeja.")
 
-        g = box("Geral", "gear")
-        self.cb_auto = tog(s.autostart)
-        self.cb_min = tog(s.start_minimized)
-        self.cb_tray = tog(s.close_to_tray)
-        self.cb_notify = tog(s.notify)
-        add(g, "Iniciar junto com o sistema", "O SyncScope abre sozinho ao entrar na sua sessão.", self.cb_auto, True)
-        add(g, "Iniciar minimizado", "Abre direto na bandeja, sem mostrar a janela.", self.cb_min)
-        add(g, "Continuar na bandeja ao fechar", "Fechar a janela não interrompe a sincronização.", self.cb_tray)
-        add(g, "Notificações", "Avisa quando houver erros ou conflitos.", self.cb_notify)
+        form.section("Bandeja do sistema")
+        self.cb_tray = chk("Fechar a janela mantém o SyncScope na bandeja", s.close_to_tray)
+        form.row("Ao fechar", self.cb_tray, "Fechar não interrompe a sincronização. Para sair, use o menu da bandeja.")
+        self.cb_mintray = chk("Minimizar envia para a bandeja", s.minimize_to_tray)
+        form.row("Ao minimizar", self.cb_mintray,
+                 "A janela some da barra de tarefas e fica só o ícone na bandeja.")
+        self.cb_notify = chk("Mostrar notificações de erros e conflitos", s.notify)
+        form.row("Notificações", self.cb_notify)
+        self.tray_msg = InlineMessage()
+        form.widget_row(self.tray_msg)
 
-        g = box("Desempenho", "activity")
+        form.section("Aparência")
+        self.theme_box = QComboBox()
+        for k, t in (("auto", "Automático (segue o Plasma)"), ("light", "Breeze Claro"), ("dark", "Breeze Escuro")):
+            self.theme_box.addItem(t, k)
+        self.theme_box.setCurrentIndex(max(0, self.theme_box.findData(s.theme)))
+        self.theme_box.currentIndexChanged.connect(self._theme_changed)
+        form.row("Tema", self.theme_box, "No automático, as cores e a cor de destaque acompanham o tema do Plasma.")
+        self.theme_msg = InlineMessage()
+        form.widget_row(self.theme_msg)
+
+        form.section("Desempenho")
         self.sp_par = spin(1, 6, s.max_parallel)
         self.sp_tr = spin(1, 32, s.transfers)
         self.le_up = QLineEdit(s.bw_up)
@@ -1266,33 +1302,61 @@ class MainWindow(QMainWindow):
         self.le_down = QLineEdit(s.bw_down)
         self.le_down.setPlaceholderText("Sem limite")
         for le in (self.le_up, self.le_down):
-            le.setFixedWidth(110)
-            le.setAlignment(Qt.AlignCenter)
+            le.setFixedWidth(120)
             le.editingFinished.connect(self._save_settings)
-        add(g, "Pastas ao mesmo tempo", "Quantas pastas podem sincronizar em paralelo.", self.sp_par, True)
-        add(g, "Arquivos em paralelo", "Transferências simultâneas em cada pasta. Mais = mais rápido, "
-                                       "mas usa mais internet.", self.sp_tr)
-        add(g, "Limite de envio", "Velocidade máxima de upload. Ex.: 500K, 2M.", self.le_up)
-        add(g, "Limite de download", "Velocidade máxima de download. Ex.: 10M.", self.le_down)
+        form.row("Pastas ao mesmo tempo", self.sp_par)
+        form.row("Arquivos em paralelo", self.sp_tr, "Mais = mais rápido, mas usa mais internet.")
+        form.row("Limite de envio", self.le_up, "Ex.: 500K, 2M.")
+        form.row("Limite de download", self.le_down, "Ex.: 10M.")
 
-        g = box("Segurança", "alert")
+        form.section("Segurança")
         self.sp_del = spin(5, 100, s.max_delete_pct, " %")
-        add(g, "Trava contra exclusões em massa",
-            "No modo bidirecional, a sincronização para se for apagar mais que esta porcentagem dos arquivos.",
-            self.sp_del, True)
-        g.addWidget(hline())
+        form.row("Trava contra exclusões", self.sp_del,
+                 "No modo bidirecional, a sincronização para se for apagar mais que esta porcentagem dos arquivos.")
         note = lbl("Itens apagados no Drive vão para a lixeira do Google. No modo “Espelho do Drive”, "
-                   "os apagados no computador vão para ~/.local/share/syncscope/lixeira.", "muted", True)
-        note.setStyleSheet(f"color:{C['muted']}; font-size:9pt; padding:8px 0;")
-        g.addWidget(note)
-        lay.addStretch(1)
+                   "os apagados no computador vão para ~/.local/share/syncscope/lixeira.", "small", True)
+        form.widget_row(note)
+        self._update_tray_hint()
         return w
+
+    def _theme_changed(self, *_):
+        self.cfg.settings.theme = self.theme_box.currentData()
+        self.cfg.save()
+        _disconnect(self.theme_msg.btn.clicked)
+        self.theme_msg.set_message("info", "O novo tema é aplicado quando o SyncScope reinicia.", "Reiniciar agora")
+        self.theme_msg.btn.clicked.connect(self.restart)
+        self.theme_msg.animate_show()
+
+    def restart(self) -> None:
+        import sys
+        exe = os.environ.get("APPIMAGE")
+        if exe:
+            QProcess.startDetached(exe, [])
+        else:
+            QProcess.startDetached(sys.executable, ["-m", "syncscope"])
+        self.quit()
+
+    def _update_tray_hint(self) -> None:
+        if not hasattr(self, "tray_msg"):
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_msg.set_message("warning", "Nenhuma bandeja do sistema foi encontrada nesta sessão. "
+                                      "Com ela ausente, a janela continua aberta.")
+            self.tray_msg.animate_show()
+        elif self.cb_mintray.isChecked() and os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            self.tray_msg.set_message("info", "No Wayland, use o botão “Minimizar para a bandeja” no topo da barra lateral ou feche a janela "
+                                      "para mandar o SyncScope à bandeja: o Plasma não avisa os apps quando "
+                                      "eles são minimizados pela barra de título.")
+            self.tray_msg.animate_show()
+        else:
+            self.tray_msg.animate_hide()
 
     def _save_settings(self, *_):
         s = self.cfg.settings
         s.autostart = self.cb_auto.isChecked()
         s.start_minimized = self.cb_min.isChecked()
         s.close_to_tray = self.cb_tray.isChecked()
+        s.minimize_to_tray = self.cb_mintray.isChecked()
         s.notify = self.cb_notify.isChecked()
         s.max_parallel = self.sp_par.value()
         s.transfers = self.sp_tr.value()
@@ -1301,70 +1365,99 @@ class MainWindow(QMainWindow):
         s.max_delete_pct = self.sp_del.value()
         self.cfg.save()
         system.set_autostart(s.autostart)
+        if hasattr(self, "tray_auto"):
+            self.tray_auto.blockSignals(True)
+            self.tray_auto.setChecked(s.autostart)
+            self.tray_auto.blockSignals(False)
+        self._update_tray_hint()
+
+    def set_autostart(self, on: bool) -> None:
+        self.cb_auto.setChecked(on)      # dispara _save_settings
 
     # ------------------------------------------------------------ sobre
     def _page_about(self) -> QWidget:
-        w = QWidget()
-        v = QVBoxLayout(w)
+        w, outer, _ = self._page("Sobre")
+        v = QVBoxLayout()
         v.setAlignment(Qt.AlignCenter)
         v.setSpacing(6)
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(112, 112))
+        logo.setPixmap(app_icon().pixmap(128, 128))
         logo.setAlignment(Qt.AlignCenter)
         v.addWidget(logo)
         t = lbl("SyncScope", "h1")
+        t.setStyleSheet("font-size: 20pt;")
         t.setAlignment(Qt.AlignCenter)
         v.addWidget(t)
         for text, name in ((f"Versão {APP_VERSION}", "muted"),
-                           ("Sincronização de pastas com o Google Drive para Linux", None),
+                           ("Sincronização de pastas e discos com o Google Drive para Linux", None),
                            ("", None),
                            ("Desenvolvido por Samuel Gomes", "h2"),
                            ("", None),
                            ("Motor de sincronização: rclone (licença MIT)", "muted"),
-                           ("Interface: Qt / PySide6 (LGPL)", "muted")):
+                           ("Interface: Qt / PySide6 (LGPL) · visual no padrão Breeze do KDE Plasma", "muted")):
             l = lbl(text, name)
             l.setAlignment(Qt.AlignCenter)
             v.addWidget(l)
+        outer.addStretch(1)
+        outer.addLayout(v)
+        outer.addStretch(2)
         return w
 
     # ------------------------------------------------------------ bandeja
     def _setup_tray(self) -> None:
-        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray = QSystemTrayIcon(QIcon(tray_pixmap("check")), self)
+        self.tray.setToolTip(APP_NAME)
         m = QMenu()
-        m.addAction("Abrir SyncScope", self.show_window)
-        m.addAction("Sincronizar tudo", lambda: self.mgr.sync_all(manual=True))
-        self.tray_pause = m.addAction("Pausar", lambda: self.mgr.pause_all(not self.cfg.settings.paused))
+        self.tray_status = m.addAction(menu_icon("check"), "Tudo sincronizado")
+        self.tray_status.setEnabled(False)
         m.addSeparator()
-        m.addAction("Sair", self.quit)
+        self.tray_show = m.addAction(menu_icon("tray"), "Mostrar janela", self.toggle_window)
+        m.addAction(menu_icon("sync"), "Sincronizar tudo", lambda: self.mgr.sync_all(manual=True))
+        self.tray_pause = m.addAction(menu_icon("pause"), "Pausar sincronização",
+                                      lambda: self.mgr.pause_all(not self.cfg.settings.paused))
+        m.addAction(menu_icon("plus"), "Adicionar pasta ou disco…", lambda: (self.show_window(), self.add_pair()))
+        m.addSeparator()
+        self.tray_auto = m.addAction("Iniciar com o sistema")
+        self.tray_auto.setCheckable(True)
+        self.tray_auto.setChecked(self.cfg.settings.autostart)
+        self.tray_auto.toggled.connect(self.set_autostart)
+        m.addAction(menu_icon("gear"), "Configurações…", lambda: (self.show_window(), self.nav_to("config")))
+        m.addSeparator()
+        m.addAction(menu_icon("power"), "Sair", self.quit)
+        m.aboutToShow.connect(self._refresh_tray_menu)
+        self._tray_menu = m
         self.tray.setContextMenu(m)
-        self.tray.activated.connect(lambda r: self.show_window() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.activated.connect(self._tray_activated)
         self._tray_state = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray.show()
+
+    def _tray_activated(self, reason) -> None:
+        # clique esquerdo no ícone da bandeja do Plasma: mostra/oculta a janela
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.toggle_window()
+        elif reason == QSystemTrayIcon.MiddleClick:
+            self.mgr.sync_all(manual=True)
+
+    def _refresh_tray_menu(self) -> None:
+        self.tray_show.setText("Ocultar janela" if self.isVisible() and not self.isMinimized() else "Mostrar janela")
 
     def _update_tray(self, state: str, text: str) -> None:
         if not hasattr(self, "tray"):
             return
         self.tray.setToolTip(f"SyncScope — {text}")
-        self.tray_pause.setText("Retomar" if self.cfg.settings.paused else "Pausar")
+        self.tray_status.setText(text)
+        self.tray_status.setIcon(menu_icon(state if state in ("sync", "pause", "alert", "check") else "cloud"))
+        paused = self.cfg.settings.paused
+        self.tray_pause.setText("Retomar sincronização" if paused else "Pausar sincronização")
+        self.tray_pause.setIcon(menu_icon("play" if paused else "pause"))
         if state == self._tray_state:
             return
         self._tray_state = state
-        base = app_icon().pixmap(64, 64)
-        if state in ("sync", "alert", "pause"):
-            p = QPainter(base)
-            p.setRenderHint(QPainter.Antialiasing)
-            col = {"sync": C["accent2"], "alert": C["err"], "pause": "#6b7682"}[state]
-            p.setBrush(QColor(col))
-            p.setPen(Qt.NoPen)
-            p.drawEllipse(36, 36, 28, 28)
-            p.drawPixmap(40, 40, pixmap(state, "white", 20).scaled(20, 20))
-            p.end()
-        from PySide6.QtGui import QIcon
-        self.tray.setIcon(QIcon(base))
+        self.tray.setIcon(QIcon(tray_pixmap(state)))
 
     def _notify(self, title: str, text: str, error: bool) -> None:
-        if self.tray.isVisible():
+        if self.tray.isVisible() and (self.cfg.settings.notify or not error):
             self.tray.showMessage(title, text, QSystemTrayIcon.Warning if error else QSystemTrayIcon.Information, 6000)
 
     def show_window(self) -> None:
@@ -1372,13 +1465,32 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def toggle_window(self) -> None:
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            self.hide_to_tray()
+        else:
+            self.show_window()
+
+    def hide_to_tray(self) -> None:
+        if not self.tray.isVisible():
+            self.showMinimized()
+            return
+        self.hide()
+        if not getattr(self, "_told", False):
+            self._told = True
+            self._notify("SyncScope continua rodando",
+                         "A sincronização segue na bandeja do sistema. Clique no ícone para abrir.", False)
+
+    def changeEvent(self, e) -> None:
+        super().changeEvent(e)
+        if (e.type() == QEvent.WindowStateChange and self.isMinimized()
+                and self.cfg.settings.minimize_to_tray and self.tray.isVisible()):
+            QTimer.singleShot(0, self.hide_to_tray)
+
     def closeEvent(self, e) -> None:
         if self.cfg.settings.close_to_tray and self.tray.isVisible() and not getattr(self, "_quitting", False):
             e.ignore()
-            self.hide()
-            if not getattr(self, "_told", False):
-                self._told = True
-                self._notify("SyncScope continua rodando", "A sincronização segue na bandeja.", False)
+            self.hide_to_tray()
             return
         self.quit()
 

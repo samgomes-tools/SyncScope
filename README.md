@@ -1,30 +1,34 @@
 # SyncScope
 
-Sincronização de pastas com o Google Drive para Linux, no estilo do Insync. Distribuído como AppImage.
+Sincronização de pastas e discos com o Google Drive para Linux, no estilo do Insync. Distribuído como AppImage.
+
+Visual no padrão **Breeze do KDE Plasma 6** (claro/escuro automático, cor de destaque do sistema e animações do Kirigami). Prints em [`docs/prints`](docs/prints).
 
 Desenvolvido por **Samuel Gomes**.
 
 ## Recursos
 
 - Login com a conta do Google pelo navegador (várias contas, Meu Drive ou Drive compartilhado)
-- Qualquer pasta do computador ligada a qualquer pasta do Drive
+- Qualquer pasta **ou disco/partição inteira** (inclusive pendrives e HDs externos) ligada a qualquer pasta do Drive
 - Cinco modos: **Bidirecional**, **Somente enviar**, **Somente baixar**, **Espelho para o Drive**, **Espelho do Drive**
 - Sincroniza assim que algo muda na pasta (inotify) e verifica o Drive em intervalos
 - Conflitos: as duas versões são mantidas
 - Trava de segurança contra exclusões em massa; itens apagados vão para a lixeira
 - Exclusões por padrão (`*.tmp`, `node_modules/`, …) para cada pasta
-- Histórico de atividade, ícone na bandeja, notificações, iniciar com o sistema
+- Histórico de atividade, notificações
+- Fica minimizado na bandeja do sistema (fechar/minimizar manda para a bandeja; clique no ícone abre)
+- Opção de iniciar junto com o sistema (em Configurações ou no menu da bandeja), já minimizado
 - Limite de banda de envio/download e número de transferências em paralelo
 - Aba Diagnóstico: detecta a distro (Debian/Ubuntu/Mint, Fedora, Arch, openSUSE) e instala o que falta
 
 ## Uso
 
 ```bash
-chmod +x SyncScope-1.0.0-x86_64.AppImage
-./SyncScope-1.0.0-x86_64.AppImage
+chmod +x SyncScope-1.2.0-x86_64.AppImage
+./SyncScope-1.2.0-x86_64.AppImage
 ```
 
-Sem FUSE 2: `./SyncScope-1.0.0-x86_64.AppImage --appimage-extract-and-run`
+Sem FUSE 2: `./SyncScope-1.2.0-x86_64.AppImage --appimage-extract-and-run`
 
 ## Como funciona
 
