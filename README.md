@@ -21,6 +21,10 @@ Desenvolvido por **Samuel Gomes**.
 - Limite de banda de envio/download e número de transferências em paralelo
 - Aba Diagnóstico: detecta a distro (Debian/Ubuntu/Mint, Fedora, Arch, openSUSE) e instala o que falta
 
+## Download
+
+[`releases/SyncScope-1.2.0-x86_64.AppImage`](releases/SyncScope-1.2.0-x86_64.AppImage) — novidades em [`releases/NOTAS-1.2.0.md`](releases/NOTAS-1.2.0.md).
+
 ## Uso
 
 ```bash
