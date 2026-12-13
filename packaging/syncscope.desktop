@@ -9,4 +9,4 @@ Terminal=false
 Categories=Network;FileTransfer;Utility;
 Keywords=google;drive;sync;sincronizar;nuvem;insync;
 StartupWMClass=syncscope
-X-AppImage-Version=1.2.0
+X-AppImage-Version=1.3.0

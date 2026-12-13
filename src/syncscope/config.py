@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
 APP_NAME = "SyncScope"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_ID = "syncscope"
 
 
@@ -92,6 +92,8 @@ class Settings:
     close_to_tray: bool = True
     minimize_to_tray: bool = True
     theme: str = "auto"       # auto (segue o Plasma) | light | dark
+    check_updates: bool = True        # procurar versões novas no GitHub
+    skipped_version: str = ""         # versão que o usuário mandou ignorar
     notify: bool = True
     max_parallel: int = 2
     transfers: int = 4

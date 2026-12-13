@@ -23,16 +23,18 @@ Desenvolvido por **Samuel Gomes**.
 
 ## Download
 
-[`releases/SyncScope-1.2.0-x86_64.AppImage`](releases/SyncScope-1.2.0-x86_64.AppImage) — novidades em [`releases/NOTAS-1.2.0.md`](releases/NOTAS-1.2.0.md).
+[`releases/SyncScope-1.3.0-x86_64.AppImage`](releases/SyncScope-1.3.0-x86_64.AppImage) — novidades em [`releases/NOTAS-1.3.0.md`](releases/NOTAS-1.3.0.md).
+
+A partir da 1.3.0 o próprio app avisa e instala as versões novas.
 
 ## Uso
 
 ```bash
-chmod +x SyncScope-1.2.0-x86_64.AppImage
-./SyncScope-1.2.0-x86_64.AppImage
+chmod +x SyncScope-1.3.0-x86_64.AppImage
+./SyncScope-1.3.0-x86_64.AppImage
 ```
 
-Sem FUSE 2: `./SyncScope-1.2.0-x86_64.AppImage --appimage-extract-and-run`
+Sem FUSE 2: `./SyncScope-1.3.0-x86_64.AppImage --appimage-extract-and-run`
 
 ## Como funciona
 
@@ -65,3 +67,10 @@ em `RCLONE_BIN`, runtime AppImage tipo 2 em `RUNTIME`, além de `mksquashfs` e `
 ## Licença
 
 Interface: Qt / PySide6 (LGPL). Motor: rclone (MIT).
+
+## Publicar uma versão nova (para o atualizador do app)
+
+1. Mude `APP_VERSION` em `src/syncscope/config.py` e gere o AppImage.
+2. Publique de um destes jeitos (o app usa a versão mais nova que encontrar):
+   - **Release do GitHub** com tag `vX.Y.Z` e o `.AppImage` anexado; ou
+   - copie o AppImage para `releases/` e atualize `releases/latest.json` (`version`, `url`, `sha256`, `size`).

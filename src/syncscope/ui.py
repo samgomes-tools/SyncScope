@@ -25,6 +25,8 @@ from .theme import C, icon, pixmap, app_icon, rgba, mix, tray_pixmap
 from .widgets import (Toggle, SpinIcon, Avatar, StatTile, SettingRow, hline, Card, NavList, AnimatedStack,
                       InlineMessage, SmoothProgress, FormLayout)
 from . import system
+from .updater import (UpdateChecker, UpdateDownloader, UpdateInfo, AutoCheck, can_self_update,
+                      running_appimage, PROJECT_PAGE, is_newer)
 
 MODE_ICON = {"bi": "bi", "up": "up", "down": "down", "mirror_up": "up", "mirror_down": "down"}
 
@@ -383,6 +385,7 @@ class MainWindow(QMainWindow):
         self._clock.start()
 
         self._setup_tray()
+        self._setup_updates()
         self._load_activity()
         self.rebuild_cards()
         self.refresh_accounts()
@@ -556,6 +559,8 @@ class MainWindow(QMainWindow):
         for t in (self.t_pairs, self.t_ok, self.t_err, self.t_space):
             tiles.addWidget(t)
         v.addWidget(self.tiles_w)
+        self.update_banner = InlineMessage()
+        v.addWidget(self.update_banner)
         self.banner = InlineMessage()
         self.banner_btn = self.banner.btn
         v.addWidget(self.banner)
@@ -1294,6 +1299,22 @@ class MainWindow(QMainWindow):
         self.theme_msg = InlineMessage()
         form.widget_row(self.theme_msg)
 
+        form.section("Atualizações")
+        self.cb_upd = chk("Procurar atualizações automaticamente", s.check_updates)
+        form.row("GitHub", self.cb_upd, "Ao abrir e uma vez por dia, o SyncScope confere se há versão nova "
+                                        "publicada no GitHub. Nada é baixado sem você pedir.")
+        upd_row = QWidget()
+        ul = QHBoxLayout(upd_row)
+        ul.setContentsMargins(0, 0, 0, 0)
+        ul.setSpacing(10)
+        self.upd_btn_cfg = QPushButton("  Verificar agora")
+        self.upd_btn_cfg.setIcon(icon("sync", C["text"], 16))
+        self.upd_btn_cfg.clicked.connect(lambda: self.check_updates(manual=True))
+        self.upd_status_cfg = lbl(f"Versão instalada: {APP_VERSION}", "small")
+        ul.addWidget(self.upd_btn_cfg)
+        ul.addWidget(self.upd_status_cfg, 1)
+        form.row("", upd_row)
+
         form.section("Desempenho")
         self.sp_par = spin(1, 6, s.max_parallel)
         self.sp_tr = spin(1, 32, s.transfers)
@@ -1328,13 +1349,152 @@ class MainWindow(QMainWindow):
         self.theme_msg.animate_show()
 
     def restart(self) -> None:
+        """Reinicia o app: um shell espera este processo terminar e abre de novo."""
         import sys
-        exe = os.environ.get("APPIMAGE")
-        if exe:
-            QProcess.startDetached(exe, [])
-        else:
-            QProcess.startDetached(sys.executable, ["-m", "syncscope"])
+        exe = running_appimage()
+        cmd = [exe] if exe else [sys.executable, "-m", "syncscope"]
+        script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.3; done; shift; exec "$@"'
+        proc = QProcess()
+        env = QProcessEnvironment()
+        for k, v in (system.clean_env() if exe else os.environ).items():
+            env.insert(k, v)
+        proc.setProcessEnvironment(env)
+        proc.setProgram("/bin/sh")
+        proc.setArguments(["-c", script, "sh", str(os.getpid())] + cmd)
+        proc.startDetached()
         self.quit()
+
+    # ------------------------------------------------------ atualizações
+    def _setup_updates(self) -> None:
+        self.updates = UpdateChecker(self)
+        self.updates.finished.connect(self._update_result)
+        self._manual_check = False
+        self._update_info: UpdateInfo | None = None
+        self._downloader: UpdateDownloader | None = None
+        self._notified_version = ""
+        self._auto_check = AutoCheck(self.updates, lambda: self.cfg.settings.check_updates, self)
+
+    def _set_update_status(self, text: str) -> None:
+        for name in ("upd_status_cfg", "upd_status_about"):
+            if hasattr(self, name):
+                getattr(self, name).setText(text)
+
+    def check_updates(self, manual: bool = True) -> None:
+        if self._downloader:
+            return
+        self._manual_check = self._manual_check or manual
+        self._set_update_status("Procurando atualizações no GitHub…")
+        for b in (self.upd_btn_cfg, self.upd_btn_about):
+            b.setEnabled(False)
+        self.updates.check()
+
+    def _update_result(self, info, error: str) -> None:
+        manual, self._manual_check = self._manual_check, False
+        for b in (self.upd_btn_cfg, self.upd_btn_about):
+            b.setEnabled(True)
+        when = time.strftime("%H:%M")
+        if error:
+            self._set_update_status(f"Não foi possível verificar ({when}): {error}")
+            if manual:
+                self.update_banner.set_message("warning", f"Não foi possível procurar atualizações: {error}",
+                                               closable=True)
+                _disconnect(self.update_banner.btn.clicked)
+                self.update_banner.animate_show()
+            return
+        if not info:
+            self._update_info = None
+            self._set_update_status(f"Você está usando a versão mais recente ({APP_VERSION}) · verificado às {when}")
+            self.tray_update.setText("Verificar atualizações")
+            if manual:
+                self._notify("SyncScope está atualizado", f"Versão {APP_VERSION} é a mais recente.", False)
+            return
+        self._update_info = info
+        if info.version == self.cfg.settings.skipped_version and not manual:
+            self._set_update_status(f"Versão {info.version} disponível (ignorada)")
+            return
+        self._set_update_status(f"Nova versão disponível: {info.version} (instalada: {APP_VERSION})")
+        self.tray_update.setText(f"Atualizar para a versão {info.version}…")
+        _disconnect(self.tray_update.triggered)
+        self.tray_update.triggered.connect(lambda: (self.show_window(), self.start_update()))
+        action = "Atualizar agora" if can_self_update() and info.url else "Ver no GitHub"
+        self.update_banner.set_message("info", f"<b>SyncScope {info.version}</b> está disponível "
+                                       f"(você tem a {APP_VERSION}).", action, closable=True)
+        _disconnect(self.update_banner.btn.clicked)
+        self.update_banner.btn.clicked.connect(self.start_update)
+        self.update_banner.animate_show()
+        self.nav.set_badge("sobre", "1", C["accent"])
+        if self._notified_version != info.version:
+            self._notified_version = info.version
+            self._notify("Atualização disponível", f"SyncScope {info.version} está disponível no GitHub.", False)
+
+    def start_update(self) -> None:
+        info = self._update_info
+        if not info:
+            return
+        if not (can_self_update() and info.url):
+            system.open_path(info.page)
+            return
+        notes = info.notes.strip()
+        if len(notes) > 900:
+            notes = notes[:900] + "…"
+        box = QMessageBox(self)
+        box.setWindowTitle("Atualizar o SyncScope")
+        box.setIcon(QMessageBox.Information)
+        box.setText(f"Atualizar da versão {APP_VERSION} para a {info.version}?")
+        box.setInformativeText("O novo AppImage será baixado do GitHub e substituirá o atual "
+                               f"({running_appimage()}). As pastas e contas continuam as mesmas.")
+        if notes:
+            box.setDetailedText(notes)
+        upd = box.addButton("Baixar e atualizar", QMessageBox.AcceptRole)
+        skip = box.addButton("Ignorar esta versão", QMessageBox.DestructiveRole)
+        box.addButton("Agora não", QMessageBox.RejectRole)
+        box.setDefaultButton(upd)
+        box.exec()
+        if box.clickedButton() is skip:
+            self.cfg.settings.skipped_version = info.version
+            self.cfg.save()
+            self.update_banner.animate_hide()
+            self.nav.set_badge("sobre", "")
+            return
+        if box.clickedButton() is not upd:
+            return
+        self._downloader = UpdateDownloader(info, self)
+        self._downloader.progress.connect(self._update_progress)
+        self._downloader.finished.connect(self._update_installed)
+        self.update_banner.set_message("info", f"Baixando o SyncScope {info.version}…", "Cancelar")
+        _disconnect(self.update_banner.btn.clicked)
+        self.update_banner.btn.clicked.connect(self._downloader.cancel)
+        self.update_banner.animate_show()
+        self.nav_to("pastas")
+        self._downloader.start()
+
+    def _update_progress(self, got: int, total: int) -> None:
+        if total > 0:
+            txt = f"Baixando o SyncScope {self._update_info.version}…  {got * 100 // total}%  " \
+                  f"({human_bytes(got)} de {human_bytes(total)})"
+        else:
+            txt = f"Baixando o SyncScope {self._update_info.version}…  {human_bytes(got)}"
+        self.update_banner.text.setText(txt)
+        self._set_update_status(txt)
+
+    def _update_installed(self, ok: bool, msg: str) -> None:
+        self._downloader = None
+        _disconnect(self.update_banner.btn.clicked)
+        if not ok:
+            self.update_banner.set_message("error", f"A atualização falhou: {msg}", "Tentar de novo", closable=True)
+            self.update_banner.btn.clicked.connect(self.start_update)
+            self._set_update_status(f"A atualização falhou: {msg}")
+            return
+        v = self._update_info.version
+        self.update_banner.set_message("positive", f"SyncScope {v} instalado. Reinicie para usar a nova versão.",
+                                       "Reiniciar agora", closable=True)
+        self.update_banner.btn.clicked.connect(self.restart)
+        self._set_update_status(f"Versão {v} instalada — reinicie o SyncScope para usar.")
+        self.nav.set_badge("sobre", "")
+        self.tray_update.setText("Reiniciar para concluir a atualização")
+        _disconnect(self.tray_update.triggered)
+        self.tray_update.triggered.connect(self.restart)
+        self._notify("Atualização instalada", f"Reinicie o SyncScope para usar a versão {v}.", False)
 
     def _update_tray_hint(self) -> None:
         if not hasattr(self, "tray_msg"):
@@ -1363,6 +1523,7 @@ class MainWindow(QMainWindow):
         s.bw_up = self.le_up.text().strip()
         s.bw_down = self.le_down.text().strip()
         s.max_delete_pct = self.sp_del.value()
+        s.check_updates = self.cb_upd.isChecked()
         self.cfg.save()
         system.set_autostart(s.autostart)
         if hasattr(self, "tray_auto"):
@@ -1398,6 +1559,19 @@ class MainWindow(QMainWindow):
             l = lbl(text, name)
             l.setAlignment(Qt.AlignCenter)
             v.addWidget(l)
+        v.addSpacing(14)
+        self.upd_btn_about = QPushButton("  Verificar atualizações")
+        self.upd_btn_about.setIcon(icon("sync", C["text"], 16))
+        self.upd_btn_about.clicked.connect(lambda: self.check_updates(manual=True))
+        v.addWidget(self.upd_btn_about, 0, Qt.AlignCenter)
+        self.upd_status_about = lbl("", "small")
+        self.upd_status_about.setAlignment(Qt.AlignCenter)
+        v.addWidget(self.upd_status_about)
+        gh = QPushButton("Projeto no GitHub")
+        gh.setObjectName("link")
+        gh.setCursor(Qt.PointingHandCursor)
+        gh.clicked.connect(lambda: system.open_path(PROJECT_PAGE))
+        v.addWidget(gh, 0, Qt.AlignCenter)
         outer.addStretch(1)
         outer.addLayout(v)
         outer.addStretch(2)
@@ -1422,6 +1596,8 @@ class MainWindow(QMainWindow):
         self.tray_auto.setChecked(self.cfg.settings.autostart)
         self.tray_auto.toggled.connect(self.set_autostart)
         m.addAction(menu_icon("gear"), "Configurações…", lambda: (self.show_window(), self.nav_to("config")))
+        self.tray_update = m.addAction(menu_icon("down"), "Verificar atualizações",
+                                       lambda: self.check_updates(manual=True))
         m.addSeparator()
         m.addAction(menu_icon("power"), "Sair", self.quit)
         m.aboutToShow.connect(self._refresh_tray_menu)

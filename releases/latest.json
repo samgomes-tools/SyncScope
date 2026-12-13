@@ -1,0 +1,8 @@
+{
+  "version": "1.3.0",
+  "url": "https://raw.githubusercontent.com/samgomes-tools/SyncScope/HEAD/releases/SyncScope-1.3.0-x86_64.AppImage",
+  "page": "https://github.com/samgomes-tools/SyncScope/tree/HEAD/releases",
+  "sha256": "1d3e66e0cd60345345069a0452feeeb33ed89f87a245d379f31594f22eb85700",
+  "size": 81664504,
+  "notes": "Novidade: o SyncScope agora procura atualizações no GitHub sozinho (ao abrir e uma vez por dia) e se atualiza com um clique, conferindo o SHA256 do download."
+}
